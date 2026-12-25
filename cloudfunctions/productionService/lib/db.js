@@ -35,7 +35,7 @@ async function readDoc(database, collection, id) {
   return data || null;
 }
 
-function createServerContext(operatorOpenId = "") {
+function createServerContext(operatorId = "", wxOpenId = "") {
   const nowMs = Date.now();
   const { bizDate, shift } = inferEast8BizDateAndShift(nowMs);
   return {
@@ -43,7 +43,8 @@ function createServerContext(operatorOpenId = "") {
     shift,
     nowStr: nowEast8Str(nowMs),
     nowMs,
-    operatorOpenId,
+    operatorId,
+    wxOpenId,
   };
 }
 

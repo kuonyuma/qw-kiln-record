@@ -5,7 +5,7 @@
 ## 新功能入口
 
 - 看板提供今日待办，可从窑炉卡片快捷录入称重和测温。
-- 配置页分为「生产管理」「基础资料」「系统设置」。日常台账在生产管理，炉号、产品和班组长在基础资料，员工权限、日志、提醒、模块和数据环境在系统设置。
+- 配置页分为「生产管理」「基础资料」「系统设置」。日常台账在生产管理，炉号、产品和班组长在基础资料，账号改密、员工权限、写入授权、日志、模块和数据环境在系统设置。
 - 报表页提供温度与工艺时间线、Excel、月报与区间分析。导出电脑看板数据后，在浏览器打开 [只读看板](desktop/index.html) 并选择 JSON 文件。
 - 使用范围、计算方法和测试环境配置见 [生产管理使用与验收说明](docs/production-guide.md)。
 
@@ -22,9 +22,9 @@ shared/                          # 单一真相源（前后端共享纯函数与
 └── reportCalc.js                # 班次时间轴、跨天批次聚合与 CSV 生成（含公式注入中和）
 
 cloudfunctions/productionService/
-├── index.js                     # Action 路由注册与统一鉴权入口
+├── index.js                     # Action 路由注册与统一会话鉴权入口
 ├── shared/                      # 由 scripts/sync-shared.ps1 自动同步的共享副本
-├── lib/                         # 基础能力层（access 权限 / db 分页 / mutation 幂等事务 / productionRuns 批次聚合）
+├── lib/                         # 基础能力层（accountAuth 独立账号会话 / access 权限 / db 分页 / mutation 幂等事务 / productionRuns 批次聚合）
 └── handlers/                    # 按业务域拆分的薄处理器（master / furnace / records / report / operations）
 
 miniprogram/
@@ -167,19 +167,17 @@ node ./scripts/verify.js
 
 ## 云端权限与首次初始化
 
-新版员工登录沿用 `worker`、`manager`、`admin` 及现有写入授权。微信开发者工具可使用登录页的本地角色演示。上线账号密码流程前，先在 CloudBase Auth 预录账号，将平台 UID 绑定到对应 `users/<OpenID>` 文档的 `authUid`，包括首位启用的管理员。函数须使用支持原生 `fetch` 的 Node.js 版本。身份认证使用对应的云环境，必要时可在函数设置 `KILN_AUTH_ENV` 和 `KILN_AUTH_CLIENT_ID`。
+小程序采用**独立员工账号密码 + 云数据库持久会话**认证，完全不绑定微信 `OpenID`，也不依赖外部网关：员工账号保存在 `users`（主键 `_id` 为小写归一化工号，密码使用 Node.js 内置 `crypto.scryptSync` 加盐哈希），登录会话保存在 `auth_sessions`（仅存令牌 SHA-256 摘要，14 天滑动续期，本机按云环境持久化缓存）。微信身份仅在 `audit_logs` 中被动记录为 `wxOpenId`（仅系统管理员可见），换手机、换微信号或班组公用设备均可直接用工号登录。微信开发者工具本地无云环境时可使用登录页的三角色快捷演示。
 
-绑定完成后，配套更新小程序和云函数，再将函数的 `KILN_ACCOUNT_AUTH_REQUIRED` 设置为 `1`。开启后业务请求校验平台令牌和微信绑定，旧版仅有微信身份的请求会被拒绝。开关未启用时，云函数保留旧客户端的微信授权流程，账号密码入口处于停用状态。生产验证前先在测试环境核对升级和回退。
-
-1. 在数据库中为应用集合设置「仅管理端可读写」。新增集合为 `users`、`service_settings`、`mutation_requests`、`work_orders` 和 `audit_logs`。可先在控制台创建并锁定集合，再进行首次初始化。检查旧版 `exports/` 云存储对象的访问规则。新版 CSV 由报表页在本机生成。
-2. 员工从「配置」页取得自己的 OpenID，由系统管理员在 `users` 开通账号。示例为 `{ "_id": "员工的 OpenID", "role": "worker", "active": true }`；一般工人需要录入时再由管理者授予写入权限，长期授权由系统管理员设置。首位管理员可直接写入 `role: "admin"`，也可把已知 OpenID 写入云函数环境变量 `KILN_ADMIN_OPENIDS`，多个值用逗号分隔。旧角色数据在部署兼容云函数后可调用管理员命令 `migrateAccounts` 迁移。
-3. 用管理员账号进入「配置 → 系统设置」，点击「初始化云端集合」。空字典会写入默认配置，已有字典保留。随后在函数控制台将 `productionService` 的超时设为 20 秒，并在微信公众平台核对剪贴板相关隐私声明。云函数依赖固定为包含 `throwOnNotFound` 修复的 `wx-server-sdk 3.0.4`。[函数超时配置](https://docs.cloudbase.net/en/cloud-function/function-configuration/config) · [SDK 更新日志](https://github.com/wechat-miniprogram/wx-server-sdk/blob/master/CHANGELOG.md)
+1. 在云数据库中将所有应用集合设为「仅管理端可读写」。除业务集合外，系统集合包括 `users`、`auth_sessions`、`service_settings`、`mutation_requests`、`work_orders` 和 `audit_logs`。可先在控制台创建并锁定集合，再进行首次初始化。检查旧版 `exports/` 云存储对象的访问规则；新版 CSV 与 Excel 均由报表页在本机生成。
+2. 为云函数 `productionService` 配置首次引导环境变量 `KILN_BOOTSTRAP_ADMIN_USER`（初始管理员账号，如 `admin`）与 `KILN_BOOTSTRAP_ADMIN_PASS`（至少 6 位强密码）。**仅当 `users` 集合为空时**，用该账号密码在小程序首次登录会自动创建首位 `admin` 账号；一旦库内已有任意账号，引导变量即自动失效，初始化完成后可在控制台移除该密码变量。后续员工账号由管理员在「配置 → 系统设置 → 员工及权限」中直接设置工号与初始密码创建；员工遗忘密码可由管理员一键重置（自动标记首次改密并踢掉旧会话），任何已登录员工均可在「配置 → 系统设置」自助修改密码。存量旧角色数据可调用管理员命令 `migrateAccounts` 迁移。
+3. 用管理员账号登录小程序，进入「配置 → 系统设置」，点击「初始化云端集合」（空字典写入默认配置，已有字典保留）。随后在函数控制台将 `productionService` 的超时设为 20 秒，并在微信公众平台核对剪贴板及拍照相关隐私声明。云函数依赖固定为包含 `throwOnNotFound` 修复的 `wx-server-sdk 3.0.4`。[函数超时配置](https://docs.cloudbase.net/en/cloud-function/function-configuration/config) · [SDK 更新日志](https://github.com/wechat-miniprogram/wx-server-sdk/blob/master/CHANGELOG.md)
 
 | 角色 | 权限 |
 | --- | --- |
 | `worker` | 查看和导出；获得有效写入授权后可录入、调整炉况、纠错和撤销本人普通记录、日常台账 |
-| `manager` | 业务管理：生产录入、计划、费用、业务日志、订阅提醒、写入授权，可纠错和撤销他人普通记录，不能维护员工账号和系统配置 |
-| `admin` | 系统管理：初始化、基础资料、模块开关、员工账号与长期写入授权；同时具备业务管理权限，炉况变更不可单独撤销 |
+| `manager` | 业务管理：生产录入、计划、费用、业务日志、写入授权，可纠错和撤销他人普通记录，不能维护员工账号和系统配置 |
+| `admin` | 系统管理：初始化、基础资料、模块开关、员工账号开通/重置密码与长期写入授权；同时具备业务管理权限，炉况变更不可单独撤销 |
 
 ## 索引和旧数据
 
@@ -198,4 +196,4 @@ node ./scripts/verify.js
 
 ## 真机验证
 
-先在测试环境确认未授权账号只能取得自己的 OpenID，操作员只能撤销本人记录，管理员可以初始化和修改配置。再用同一台停炉窑炉做并发首笔录入，核对 10 笔产量归到同一在产批次。按实际云环境套餐和班次数据量验证交接班高峰的延迟和限流，并在真机试一次夜班跨日、CSV 转发及剪贴板授权。
+先在测试环境确认未登录或停用账号无法访问业务接口、同一工号可在不同微信设备登录且改密/停用后旧会话立即失效，一般工人获授权后只能撤销本人记录，管理员可以初始化和修改配置。再用同一台停炉窑炉做并发首笔录入，核对 10 笔产量归到同一在产批次。按实际云环境套餐和班次数据量验证交接班高峰的延迟和限流，并在真机试一次夜班跨日、CSV 转发及剪贴板授权。

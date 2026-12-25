@@ -110,13 +110,14 @@ async function deleteRecord(payload, actor) {
   validateDeleteTarget(payload.collection, payload.id);
   return runMutation("deleteRecord", payload, actor, async (transaction, ctx) => {
     const record = await readDoc(transaction, payload.collection, payload.id);
-    if (!record || !(isBusinessManager(actor) || Boolean(actor.openId && record.operatorOpenId === actor.openId))) {
+    const owner = record?.operatorId || record?.operatorOpenId || "";
+    if (!record || !(isBusinessManager(actor) || Boolean(actor.userId && owner === actor.userId))) {
       throw new BusinessError("仅记录录入人或管理者可撤销", "FORBIDDEN");
     }
     ctx.before = record;
     if (stateEvent(record)) throw new BusinessError("炉况变更不可单独撤销");
     if (!record.deleted) {
-      const data = { deleted: true, deletedBy: actor.openId, deletedAt: ctx.nowStr };
+      const data = { deleted: true, deletedBy: actor.userId, deletedAt: ctx.nowStr };
       if (payload.collection === COLLECTIONS.ENERGIES) {
         data.revision = (record.revision || 0) + 1;
         data.updatedAt = ctx.nowStr;

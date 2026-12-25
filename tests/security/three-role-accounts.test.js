@@ -116,11 +116,8 @@ describe("三角色访问上下文", () => {
       "u-disabled": { role: "manager", active: false },
     });
     const res = await svc.call("getAccess", {});
-    assert.equal(res.success, true, res.errMsg);
-    assert.equal(res.data.role, "");
-    assert.equal(res.data.canWrite, false);
-    assert.equal(res.data.canManageBusiness, false);
-    assert.equal(res.data.canManage, false);
+    assert.equal(res.success, false);
+    assert.equal(res.code, "ACCESS_PENDING");
   });
 
   test("迁移前兼容识别旧角色，旧 operator 临时保留长期写入能力", async () => {
@@ -146,15 +143,13 @@ describe("三角色访问上下文", () => {
     assert.equal(res.data.canManage, false);
   });
 
-  test("缺失 users 集合且错误信息不含错误码时返回未开通身份", async () => {
+  test("缺失 users 集合且错误信息不含错误码时按待授权拦截而不崩溃", async () => {
     const svc = bootService({ openid: "u-new" });
     svc.setClock(NOW);
     mockUsersCollectionError(svc, "collection does not exist");
     const res = await svc.call("getAccess", {});
-    assert.equal(res.success, true, res.errMsg);
-    assert.equal(res.data.openId, "u-new");
-    assert.equal(res.data.role, "");
-    assert.equal(res.data.canWrite, false);
+    assert.equal(res.success, false);
+    assert.equal(res.code, "ACCESS_PENDING");
   });
 
   test("非集合缺失错误不会被 getAccess 吞掉", async () => {
@@ -488,16 +483,18 @@ describe("管理者与系统管理员边界", () => {
     const realNow = Date.now;
     Date.now = () => svc.now();
     try {
-      svc.setOpenId("u-admin-a");
+      const tokenA = svc.tokenFor("u-admin-a");
+      const tokenB = svc.tokenFor("u-admin-b");
       const first = svc.service.main({
         action: "operate",
+        accessToken: tokenA,
         payload: {
           op: "employee", openId: "u-admin-b", name: "管理员乙", role: "worker", active: "启用", revision: 0,
         },
       });
-      svc.setOpenId("u-admin-b");
       const second = svc.service.main({
         action: "operate",
+        accessToken: tokenB,
         payload: {
           op: "employee", openId: "u-admin-a", name: "管理员甲", role: "worker", active: "启用", revision: 0,
         },
@@ -551,10 +548,17 @@ describe("旧账号数据迁移", () => {
     assert.equal(res.data.granted, 0);
   });
 
-  test("兼容旧前端提交的 operator/viewer/leader 角色入参", async () => {
+  test("兼容旧前端提交的 operator/viewer/leader 角色入参，新建账号强制校验初始密码", async () => {
     const svc = await bootSeeded("u-admin", { "u-admin": "admin" });
+    const missingPass = await svc.call("operate", {
+      op: "employee", userId: "u-no-pass", name: "缺密码", role: "worker", active: "启用", revision: 0,
+    });
+    assert.equal(missingPass.success, false);
+    assert.match(missingPass.errMsg, /初始密码/);
+
     let res = await svc.call("operate", {
-      op: "employee", openId: "u-legacy-operator", name: "老表单", role: "operator", active: "启用", revision: 0,
+      op: "employee", openId: "u-legacy-operator", name: "老表单", role: "operator",
+      active: "启用", initialPassword: "InitPass123", revision: 0,
     });
     assert.equal(res.success, true, res.errMsg);
     assert.equal(res.data.role, ROLES.WORKER);
@@ -562,14 +566,16 @@ describe("旧账号数据迁移", () => {
     assert.equal(res.data.writeGrant.reason, "旧角色入参兼容");
 
     res = await svc.call("operate", {
-      op: "employee", openId: "u-legacy-viewer", name: "老查看", role: "viewer", active: "启用", revision: 0,
+      op: "employee", openId: "u-legacy-viewer", name: "老查看", role: "viewer",
+      active: "启用", initialPassword: "InitPass123", revision: 0,
     });
     assert.equal(res.success, true, res.errMsg);
     assert.equal(res.data.role, ROLES.WORKER);
     assert.equal(res.data.writeGrant, null);
 
     res = await svc.call("operate", {
-      op: "employee", openId: "u-legacy-leader", name: "老班长", role: "leader", active: "启用", revision: 0,
+      op: "employee", openId: "u-legacy-leader", name: "老班长", role: "leader",
+      active: "启用", initialPassword: "InitPass123", revision: 0,
     });
     assert.equal(res.success, true, res.errMsg);
     assert.equal(res.data.role, ROLES.MANAGER);

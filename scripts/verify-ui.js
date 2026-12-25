@@ -2,10 +2,11 @@ const assert = require("node:assert/strict");
 const dataService = require("../miniprogram/core/dataService");
 const { registry } = require("../miniprogram/plugins");
 
-function createPage(path) {
+function createPage(modulePath) {
   let definition;
   global.Page = (page) => { definition = page; };
-  require(path);
+  delete require.cache[require.resolve(modulePath)];
+  require(modulePath);
   return {
     ...definition,
     data: structuredClone(definition.data),
@@ -219,7 +220,7 @@ async function verifyRuntimeAndExport(app) {
     assert.equal(dataService.queued("test-owner").length,1);
     let replay;
     wx.cloud.callFunction=async({data})=>{
-      if (data.action==="getAccess") return {result:{success:true,data:{openId:"test-owner",canWrite:true}}};
+      if (data.action==="getAccess") return {result:{success:true,data:{userId:"test-owner",canWrite:true}}};
       replay=structuredClone(data.payload);
       return {result:{success:true,data:{}}};
     };
@@ -309,10 +310,163 @@ function verifyFurnaceCardGuard() {
   assert.equal(emitted.length, 0, "已移除历史窑炉的卡片组件不应派发录入或切态事件");
 }
 
+async function verifyAccountAuthAndSettingsPassword(app) {
+  const session = require("../miniprogram/core/loginSession");
+  const loginPage = createPage("../miniprogram/pages/login/index");
+  const settings = createPage("../miniprogram/pages/settings/index");
+  const originalWx = { ...wx };
+  const originalConsole = console.error;
+  const oldEnv = app.globalData.env;
+  const oldMode = app.globalData.mode;
+  try {
+    let relaunchedUrl = "";
+    wx.reLaunch = ({ url, success, complete }) => {
+      relaunchedUrl = url;
+      if (success) success();
+      if (complete) complete();
+    };
+    wx.getAccountInfoSync = () => ({ miniProgram: { envVersion: "develop" } });
+    wx.getSystemInfoSync = () => ({ platform: "devtools" });
+    wx.showToast = () => {};
+    console.error = () => {};
+
+    // 1. 本地演示三角色快捷填入与一步登录
+    app.globalData.env = "";
+    app.globalData.mode = "local";
+    session.clear();
+    loginPage.onLoad({});
+    assert.equal(loginPage.data.preview, true);
+    loginPage.selectDemoRole({ currentTarget: { dataset: { role: "manager" } } });
+    assert.equal(Boolean(loginPage.data.username && loginPage.data.password), true);
+    await loginPage.onLogin();
+    assert.equal(relaunchedUrl, "/pages/dashboard/index");
+    assert.equal(session.get()?.preview, true);
+    session.clear();
+
+    // 2. 云端一步登录持久化会话、断网恢复不丢令牌、鉴权失效自动清理
+    app.globalData.env = "cloud-auth-test";
+    app.globalData.mode = "cloud";
+    session.clear("cloud-auth-test");
+    const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000;
+    let accessOutcome = "ok";
+    const seenTokens = [];
+    wx.cloud = {
+      async callFunction({ data }) {
+        if (data.accessToken) seenTokens.push(`${data.action}:${data.accessToken}`);
+        if (data.action === "accountLogin") {
+          return {
+            result: {
+              success: true,
+              data: {
+                userId: "zhangsan",
+                name: "张三",
+                role: "worker",
+                mustChangePassword: true,
+                accessToken: "tok_initial_12345678901234567890",
+                expiresAt,
+              },
+            },
+          };
+        }
+        if (data.action === "getAccess") {
+          if (accessOutcome === "network") throw new Error("network down");
+          if (accessOutcome === "expired") {
+            return { result: { success: false, code: "UNAUTHENTICATED", errMsg: "登录已失效" } };
+          }
+          return {
+            result: {
+              success: true,
+              data: {
+                userId: "zhangsan",
+                name: "张三",
+                role: "worker",
+                mustChangePassword: true,
+                canWrite: false,
+                canManage: false,
+                canManageBusiness: false,
+              },
+            },
+          };
+        }
+        if (data.action === "changePassword") {
+          return {
+            result: {
+              success: true,
+              data: {
+                userId: "zhangsan",
+                name: "张三",
+                role: "worker",
+                mustChangePassword: false,
+                accessToken: "tok_rotated_12345678901234567890",
+                expiresAt,
+              },
+            },
+          };
+        }
+        return { result: { success: true, data: {} } };
+      },
+    };
+
+    const cloudLogin = createPage("../miniprogram/pages/login/index");
+    cloudLogin.onLoad({});
+    assert.equal(cloudLogin.data.preview, false);
+    cloudLogin.inputUsername({ detail: { value: " ZhangSan " } });
+    cloudLogin.inputPassword({ detail: { value: "InitPass123" } });
+    await cloudLogin.onLogin();
+    assert.equal(session.get("cloud-auth-test")?.accessToken, "tok_initial_12345678901234567890");
+    assert.equal(Boolean(wx.getStorageSync(session.storageKey("cloud-auth-test"))), true);
+
+    // 断网恢复：保留本机令牌并进入重试提示态
+    accessOutcome = "network";
+    const restoreNet = createPage("../miniprogram/pages/login/index");
+    restoreNet.onLoad({});
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(restoreNet.data.restoreNetworkError, true);
+    assert.equal(session.get("cloud-auth-test")?.accessToken, "tok_initial_12345678901234567890");
+
+    // 3. 系统设置页自助改密表单校验与令牌无缝轮换
+    accessOutcome = "ok";
+    settings.setData({
+      access: { userId: "zhangsan", name: "张三", role: "worker", mustChangePassword: true },
+      hasAccountSession: true,
+    });
+    settings.togglePasswordForm();
+    assert.equal(settings.data.changingPassword, true);
+    settings.onPasswordInput({ currentTarget: { dataset: { field: "currentPassword" } }, detail: { value: "InitPass123" } });
+    settings.onPasswordInput({ currentTarget: { dataset: { field: "newPassword" } }, detail: { value: "NewPass456" } });
+    settings.onPasswordInput({ currentTarget: { dataset: { field: "confirmPassword" } }, detail: { value: "Mismatch" } });
+    await settings.onSubmitPassword();
+    assert.match(settings.data.passwordError, /不一致/);
+
+    settings.onPasswordInput({ currentTarget: { dataset: { field: "confirmPassword" } }, detail: { value: "NewPass456" } });
+    await settings.onSubmitPassword();
+    assert.equal(settings.data.changingPassword, false);
+    assert.equal(settings.data.access.mustChangePassword, false);
+    assert.equal(session.get("cloud-auth-test")?.accessToken, "tok_rotated_12345678901234567890");
+    assert(seenTokens.includes("changePassword:tok_initial_12345678901234567890"));
+
+    // 服务端判定令牌失效时自动清理本机持久化会话
+    accessOutcome = "expired";
+    const restoreExpired = createPage("../miniprogram/pages/login/index");
+    restoreExpired.onLoad({});
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(session.get("cloud-auth-test"), null);
+    console.log("[PASS] 一步式账号登录、持久会话断网保留/失效清理与设置页自助改密轮换令牌");
+  } finally {
+    session.clear("cloud-auth-test");
+    session.clear();
+    app.globalData.env = oldEnv;
+    app.globalData.mode = oldMode;
+    global.wx = originalWx;
+    console.error = originalConsole;
+  }
+}
+
 async function verifyMiniProgramRuntime() {
   const app = getApp();
   await verifyPageConcurrency(app);
   await verifySettingsNavigation();
+  await verifyAccountAuthAndSettingsPassword(app);
   verifyFurnaceCardGuard();
   verifyEnergyDraft();
   await verifyRuntimeAndExport(app);

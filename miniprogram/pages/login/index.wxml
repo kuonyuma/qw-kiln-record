@@ -1,111 +1,113 @@
 <view class="login-page">
-  <view class="login-backdrop" aria-hidden="{{true}}">
-    <view class="deco-grid"></view>
-    <view class="deco-glow deco-glow--amber"></view>
-    <view class="deco-glow deco-glow--blue"></view>
-    <view class="deco-rings deco-rings--tr"></view>
-    <view class="deco-rings deco-rings--bl"></view>
-    <view class="deco-halo"></view>
-  </view>
-
-  <view class="login-stage">
-    <view class="stage-mark stage-mark--tl"><view class="stage-mark-h"></view><view class="stage-mark-v"></view></view>
-    <view class="stage-mark stage-mark--tr"><view class="stage-mark-h"></view><view class="stage-mark-v"></view></view>
-    <view class="stage-mark stage-mark--bl"><view class="stage-mark-h"></view><view class="stage-mark-v"></view></view>
-    <view class="stage-mark stage-mark--br"><view class="stage-mark-h"></view><view class="stage-mark-v"></view></view>
-
-    <view class="login-hero">
-      <view class="login-hero-glow"></view>
-      <view class="login-hero-ring login-hero-ring--a"></view>
-      <view class="login-hero-ring login-hero-ring--b"></view>
-
-      <view class="login-hero-eyebrow">
-        <view class="login-hero-line"></view>
-        <text>犍为泽泰釉彩</text>
-        <view class="login-hero-line"></view>
+  <view class="login-main">
+    <view class="brand-header">
+      <view class="brand-lockup">
+        <view class="brand-mark" aria-hidden="{{true}}">
+          <view class="brand-mark-inner"></view>
+        </view>
+        <view class="brand-text">
+          <view class="brand-eyebrow">犍为泽泰釉彩</view>
+          <view class="brand-title">窑炉生产记录</view>
+        </view>
       </view>
-      <view class="login-hero-title">{{role ? roleName + '登录' : '窑炉生产记录'}}</view>
+      <view class="brand-subtitle">输入员工账号与密码进入生产工作台，权限按账号角色自动匹配</view>
       <view wx:if="{{preview}}" class="login-preview-chip">
         <view class="login-preview-dot"></view>
-        <text>本地演示 · 仅使用本机数据</text>
+        <text>本地演示模式 · 仅读写本机数据</text>
       </view>
     </view>
 
-    <block wx:if="{{!role}}">
-      <view wx:if="{{error && !preview}}" class="login-alert" aria-role="alert">{{error}}</view>
+    <view wx:if="{{restoring || restoreNetworkError}}" class="card login-card login-restore-card">
+      <view class="section-title">{{restoring ? '正在恢复登录状态...' : '网络连接异常'}}</view>
+      <view class="login-restore-desc">
+        {{restoring ? '正在校验已保存的工作台会话，请稍候。' : error}}
+      </view>
+      <view wx:if="{{restoreNetworkError}}" class="login-restore-actions">
+        <button class="btn btn-primary login-submit" bindtap="restoreSavedSession">重新连接</button>
+        <button class="btn btn-secondary login-alt-btn" bindtap="dismissRestore">改用账号密码登录</button>
+      </view>
+    </view>
 
-      <view class="identity-caption">
-        <view class="identity-caption-line"></view>
-        <text class="identity-caption-text">选择身份</text>
-        <view class="identity-caption-line"></view>
+    <view wx:else class="card login-card">
+      <view class="field-item">
+        <label for="employee-account" class="form-label">员工账号</label>
+        <view class="field-box {{focusField === 'username' ? 'field-box--focused' : ''}}">
+          <input
+            id="employee-account"
+            class="field-input"
+            value="{{username}}"
+            placeholder="请输入员工账号（如工号或姓名拼音）"
+            placeholder-class="login-placeholder"
+            maxlength="32"
+            disabled="{{submitting || (!preview && mode !== 'cloud')}}"
+            data-field="username"
+            bindinput="inputUsername"
+            bindfocus="onFieldFocus"
+            bindblur="onFieldBlur"
+          />
+        </view>
       </view>
 
-      <view class="identity-grid">
-        <button
-          wx:for="{{identities}}"
-          wx:key="role"
-          id="role-{{item.role}}"
-          class="identity-card identity-card--{{item.role}}"
-          hover-class="identity-card--hover"
-          bindtap="chooseRole"
-          data-role="{{item.role}}"
-          disabled="{{!preview && mode !== 'cloud'}}"
-        >
-          <view class="identity-card-bar"></view>
-          <text class="identity-index num">0{{index + 1}}</text>
-          <text class="identity-name">{{item.label}}</text>
-          <text class="identity-entry">{{item.role === 'admin' ? '系统管理' : item.role === 'manager' ? '班组管理' : '生产作业'}}</text>
-        </button>
+      <view class="field-item">
+        <label for="employee-password" class="form-label">登录密码</label>
+        <view class="field-box {{focusField === 'password' ? 'field-box--focused' : ''}}">
+          <input
+            id="employee-password"
+            class="field-input"
+            value="{{password}}"
+            password="{{!passwordVisible}}"
+            placeholder="请输入密码"
+            placeholder-class="login-placeholder"
+            maxlength="128"
+            disabled="{{submitting || (!preview && mode !== 'cloud')}}"
+            data-field="password"
+            bindinput="inputPassword"
+            bindfocus="onFieldFocus"
+            bindblur="onFieldBlur"
+            confirm-type="go"
+            bindconfirm="onLogin"
+          />
+          <button
+            class="password-toggle"
+            disabled="{{submitting || (!preview && mode !== 'cloud')}}"
+            bindtap="togglePassword"
+          >{{passwordVisible ? '隐藏' : '显示'}}</button>
+        </view>
       </view>
 
-      <button wx:if="{{canPreview}}" class="login-link" bindtap="togglePreview">
-        {{preview ? '切回云端登录' : '本地角色演示'}}
-      </button>
-    </block>
+      <view wx:if="{{error}}" class="login-alert" aria-role="alert">{{error}}</view>
 
-    <block wx:else>
-      <view class="login-card">
-        <view class="login-card-head">
-          <view class="login-selected login-selected--{{roleAccent}}">
-            <view class="login-selected-dot"></view>
-            <text>{{roleName}}</text>
-          </view>
-          <button class="login-change" disabled="{{submitting}}" bindtap="changeRole">更换身份</button>
+      <button
+        class="btn btn-primary login-submit"
+        loading="{{submitting}}"
+        disabled="{{submitting || (!preview && mode !== 'cloud')}}"
+        bindtap="onLogin"
+      >登录工作台</button>
+
+      <view wx:if="{{preview}}" class="demo-panel">
+        <view class="demo-panel-label">快速填入本地演示角色账号</view>
+        <view class="demo-role-row">
+          <button
+            wx:for="{{identities}}"
+            wx:key="role"
+            id="demo-role-{{item.role}}"
+            class="demo-role-chip {{demoRole === item.role ? 'demo-role-chip--active' : ''}}"
+            disabled="{{submitting}}"
+            data-role="{{item.role}}"
+            bindtap="selectDemoRole"
+          >{{item.label}}</button>
         </view>
-
-        <view class="form-item">
-          <label for="employee-account" class="form-label">员工账号</label>
-          <input id="employee-account" class="form-input login-input" value="{{username}}" placeholder="输入预录账号"
-            placeholder-class="login-placeholder" maxlength="48" disabled="{{submitting}}" bindinput="inputUsername" />
-        </view>
-        <view class="form-item">
-          <label for="employee-password" class="form-label">密码</label>
-          <view class="password-field">
-            <input id="employee-password" class="form-input login-input" value="{{password}}" password="{{!passwordVisible}}"
-              placeholder="输入密码" placeholder-class="login-placeholder" maxlength="128" disabled="{{submitting}}"
-              bindinput="inputPassword" confirm-type="go" bindconfirm="onLogin" />
-            <button class="password-toggle" disabled="{{submitting}}" bindtap="togglePassword">
-              {{passwordVisible ? '隐藏' : '显示'}}
-            </button>
-          </view>
-        </view>
-
-        <view wx:if="{{error}}" class="login-alert" aria-role="alert">{{error}}</view>
-
-        <view wx:if="{{openId}}" class="login-pending">
-          <view class="login-pending-title">账号待开通</view>
-          <view class="login-pending-tip">请把以下 OpenID 发给管理员开通权限：</view>
-          <text class="login-open-id" user-select="{{true}}">{{openId}}</text>
-          <button class="btn btn-secondary login-copy" bindtap="copyOpenId">复制 OpenID</button>
-        </view>
-
-        <button class="btn btn-primary login-submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="onLogin">登 录</button>
-        <button wx:if="{{preview}}" class="btn btn-secondary login-demo" disabled="{{submitting}}" bindtap="useDemoAccount">
-          填入演示账号和密码
-        </button>
       </view>
-      <button class="login-link" disabled="{{submitting}}" bindtap="changeRole">返回身份选择</button>
-    </block>
+    </view>
+  </view>
 
+  <view class="login-footer">
+    <button
+      wx:if="{{canPreview}}"
+      class="login-footer-toggle"
+      disabled="{{submitting || restoring}}"
+      bindtap="togglePreview"
+    >{{preview ? '切回云端正式登录' : '切换本地角色演示'}}</button>
+    <view class="login-footer-note">账号由系统管理员统一开通 · 遗忘密码请联系管理员重置</view>
   </view>
 </view>

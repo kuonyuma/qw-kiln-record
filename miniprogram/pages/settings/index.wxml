@@ -19,17 +19,50 @@
   </block>
 
   <block wx:if="{{tab === 'system' || !access.role}}">
-    <view class="card" wx:if="{{access.canManageBusiness}}">
-      <view class="section-title">交班与异常提醒</view>
-      <block wx:if="{{access.noticeTemplate}}">
-        <view class="muted">仅提醒下一次新交班或紧急异常。重复授权不会叠加。</view>
-        <view class="btn-row">
-          <button class="btn btn-primary flex-1" bindtap="subscribe" disabled="{{submitting}}">订阅一次</button>
-          <button class="btn btn-secondary flex-1" bindtap="subscribe" data-stop="yes" disabled="{{submitting}}">停止提醒</button>
+    <view class="card" wx:if="{{access.userId || hasAccountSession}}">
+      <view class="section-header">
+        <view class="account-summary">
+          <text class="section-title">{{access.name || access.userId || '当前账号'}}</text>
+          <text class="state-badge state-badge--cyan" wx:if="{{roleLabel}}">{{roleLabel}}</text>
         </view>
-      </block>
-      <view class="muted" wx:else>当前环境未开启订阅，请使用看板待办。</view>
+        <text class="muted" wx:if="{{access.userId}}">账号 {{access.userId}}</text>
+      </view>
+
+      <view class="account-notice" wx:if="{{access.mustChangePassword && modeInfo.mode === 'cloud'}}">
+        当前使用的是初始密码或重置后的密码，请及时修改为个人密码。
+      </view>
+
+      <view wx:if="{{changingPassword}}" class="password-panel">
+        <view class="form-item">
+          <text class="form-label">当前密码</text>
+          <input class="form-input" password="{{true}}" value="{{currentPassword}}" placeholder="输入当前密码"
+            maxlength="128" data-field="currentPassword" bindinput="onPasswordInput" disabled="{{submitting}}" />
+        </view>
+        <view class="form-item">
+          <text class="form-label">新密码（至少 6 位）</text>
+          <input class="form-input" password="{{true}}" value="{{newPassword}}" placeholder="输入新密码"
+            maxlength="128" data-field="newPassword" bindinput="onPasswordInput" disabled="{{submitting}}" />
+        </view>
+        <view class="form-item">
+          <text class="form-label">确认新密码</text>
+          <input class="form-input" password="{{true}}" value="{{confirmPassword}}" placeholder="再次输入新密码"
+            maxlength="128" data-field="confirmPassword" bindinput="onPasswordInput" disabled="{{submitting}}" />
+        </view>
+        <view class="password-error" wx:if="{{passwordError}}">{{passwordError}}</view>
+        <view class="btn-row">
+          <button class="btn btn-sm btn-primary flex-1" disabled="{{submitting}}" bindtap="onSubmitPassword">保存新密码</button>
+          <button class="btn btn-sm btn-secondary flex-1" disabled="{{submitting}}" bindtap="togglePasswordForm">取消</button>
+        </view>
+      </view>
+
+      <view class="btn-row" wx:else>
+        <button class="btn btn-sm btn-secondary flex-1" wx:if="{{modeInfo.mode === 'cloud' && access.userId}}"
+          disabled="{{submitting}}" bindtap="togglePasswordForm">修改密码</button>
+        <button class="btn btn-sm btn-secondary flex-1" wx:if="{{hasAccountSession || modeInfo.mode === 'cloud'}}"
+          disabled="{{submitting}}" bindtap="switchIdentity">退出并切换账号</button>
+      </view>
     </view>
+
     <view class="card" wx:if="{{access.role && plugins.length}}">
       <view class="section-header">
         <text class="section-title">录入模块</text>
@@ -58,9 +91,8 @@
         <text class="section-title">数据环境</text>
         <text class="muted">{{modeInfo.label}}</text>
       </view>
-      <view class="guide-box" wx:if="{{!access.role && access.openId}}">
-        <view>把以下 OpenID 发给系统管理员开通权限。开通后重新进入小程序。</view>
-        <text user-select="{{true}}">{{access.openId}}</text>
+      <view class="guide-box" wx:if="{{!access.role}}">
+        请使用管理员分配的员工账号和密码登录。
       </view>
       <view class="btn-row" wx:if="{{modeInfo.mode === 'local' || (modeInfo.mode === 'cloud' && access.canManage)}}">
         <button class="btn btn-sm btn-primary flex-1" wx:if="{{modeInfo.mode === 'cloud'}}" disabled="{{submitting}}" bindtap="onInitCloud">初始化云端集合</button>
@@ -120,5 +152,4 @@
       bind:remove="onRemoveMasterItem"
     />
   </view>
-  <button wx:if="{{hasAccountSession}}" class="btn btn-secondary" bindtap="switchIdentity">退出并切换身份</button>
 </view>

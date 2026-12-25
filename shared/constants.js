@@ -12,6 +12,7 @@ const COLLECTIONS = {
   AUDIT: "audit_logs",
   WORK: "work_orders",
   USERS: "users",
+  SESSIONS: "auth_sessions",
   SETTINGS: "service_settings",
   REQUESTS: "mutation_requests",
 };
@@ -90,6 +91,29 @@ const LEGACY_ROLE_MAP = {
 const WRITE_GRANT_DEFAULT_MS = 24 * 60 * 60 * 1000;
 const WRITE_GRANT_MANAGER_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 
+const USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+const PASSWORD_MIN_LEN = 6;
+const PASSWORD_MAX_LEN = 128;
+const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const SESSION_RENEW_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
+const LOGIN_MAX_FAILED_ATTEMPTS = 5;
+const LOGIN_LOCK_DURATION_MS = 10 * 60 * 1000;
+
+function normalizeUsername(raw) {
+  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+function isValidUsername(username) {
+  return typeof username === "string" && USERNAME_REGEX.test(username);
+}
+
+function isValidPassword(password) {
+  return typeof password === "string" &&
+    password.length >= PASSWORD_MIN_LEN &&
+    password.length <= PASSWORD_MAX_LEN &&
+    password.trim().length > 0;
+}
+
 function normalizeRole(role) {
   if (ROLE_VALUES.includes(role)) return role;
   return LEGACY_ROLE_MAP[role] || "";
@@ -120,6 +144,16 @@ module.exports = {
   LEGACY_ROLE_MAP,
   WRITE_GRANT_DEFAULT_MS,
   WRITE_GRANT_MANAGER_MAX_MS,
+  USERNAME_REGEX,
+  PASSWORD_MIN_LEN,
+  PASSWORD_MAX_LEN,
+  SESSION_TTL_MS,
+  SESSION_RENEW_THRESHOLD_MS,
+  LOGIN_MAX_FAILED_ATTEMPTS,
+  LOGIN_LOCK_DURATION_MS,
+  normalizeUsername,
+  isValidUsername,
+  isValidPassword,
   normalizeRole,
   isBusinessManager,
   isSystemAdmin,

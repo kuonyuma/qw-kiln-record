@@ -10,7 +10,7 @@
         <view class="picker-box">{{item.value || '选择日期'}} ▾</view>
       </picker>
       <button wx:elif="{{item.type === 'photo'}}" class="btn btn-secondary" data-i="{{index}}" bindtap="photo">{{item.value ? '照片已选 · 重选' : '选择照片'}}</button>
-      <input wx:else class="form-input" type="{{item.type || 'text'}}" data-i="{{index}}" value="{{item.value}}" bindinput="input" maxlength="200" />
+      <input wx:else class="form-input" type="{{item.type === 'password' ? 'text' : (item.type || 'text')}}" password="{{item.type === 'password'}}" data-i="{{index}}" value="{{item.value}}" bindinput="input" maxlength="200" />
     </view>
     <button class="btn btn-primary" disabled="{{submitting}}" bindtap="save">确认{{label}}</button>
     <button class="btn btn-secondary" disabled="{{submitting}}" bindtap="cancel">取消</button>

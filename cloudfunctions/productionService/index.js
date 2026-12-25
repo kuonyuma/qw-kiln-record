@@ -1,8 +1,7 @@
 const { cloud } = require("./lib/db");
-const { getAccess, requireAccess } = require("./lib/access");
+const { publicActor, requireAccess } = require("./lib/access");
+const accountAuth = require("./lib/accountAuth");
 const { BusinessError } = require("./shared/domainRules");
-const platformAuth = require("./lib/platformAuth");
-const { ROLES } = require("./shared/constants");
 const operations = require("./handlers/operations");
 const master = require("./handlers/master");
 const furnace = require("./handlers/furnace");
@@ -15,9 +14,8 @@ const report = require("./handlers/report");
 const ACTION_HANDLERS = new Map([
   ["queryBook", ["read", operations.queryBook]],
   ["operate", ["write", operations.operate]],
-  ["getAccess", ["identity", (_, actor) => ({...actor,
-    noticeTemplate:actor.canManageBusiness ? require("./lib/reminders").template(process.env) : "",
-  })]],
+  ["getAccess", ["identity", (_, actor) => publicActor(actor)]],
+  ["changePassword", ["read", accountAuth.changePassword]],
   ["initCollections", ["admin", master.initCollections]],
   ["getMasterData", ["read", master.getMasterData]],
   ["manageMasterData", ["admin", master.manageMasterData]],
@@ -49,32 +47,19 @@ exports.main = async (event) => {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       throw new BusinessError("无效的请求参数");
     }
-    const { OPENID, ENV } = cloud.getWXContext();
-    if (!OPENID) throw new BusinessError("请从微信小程序打开", "UNAUTHENTICATED");
-    const env = process.env.KILN_AUTH_ENV || ENV || process.env.TCB_ENV;
-    const requireAccountAuth = process.env.KILN_ACCOUNT_AUTH_REQUIRED === "1";
+    const wxContext = typeof cloud.getWXContext === "function" ? cloud.getWXContext() || {} : {};
+    const wxOpenId = typeof wxContext.OPENID === "string" ? wxContext.OPENID : "";
+
     if (action === "accountLogin") {
-      if (!requireAccountAuth) throw new BusinessError("账号登录尚未启用", "AUTH_UNAVAILABLE");
-      if (!Object.values(ROLES).includes(payload.role)) throw new BusinessError("请选择有效的登录身份");
-      const session = await platformAuth.signIn(env, payload.username, payload.password);
-      try {
-        const actor = await getAccess(OPENID, session.uid);
-        if (actor.role !== payload.role) throw new BusinessError("此账号与选择的身份不符", "FORBIDDEN");
-        return { success: true, data: { role: actor.role, accessToken: session.accessToken, expiresAt: session.expiresAt } };
-      } catch (error) {
-        await platformAuth.signOut(env, session.accessToken).catch(() => {});
-        if (error instanceof BusinessError && error.code === "ACCESS_PENDING") {
-          return { success: false, code: error.code, errMsg: error.message, data: { openId: OPENID } };
-        }
-        throw error;
-      }
+      const session = await accountAuth.signIn({ ...payload, wxOpenId });
+      return { success: true, data: session };
     }
     if (action === "accountLogout") {
-      await platformAuth.signOut(env, event.accessToken);
+      await accountAuth.signOut(event.accessToken);
       return { success: true, data: null };
     }
-    const uid = requireAccountAuth ? await platformAuth.verify(env, event.accessToken) : undefined;
-    const actor = await getAccess(OPENID, uid);
+
+    const actor = await accountAuth.authenticate(event.accessToken, wxOpenId);
     const [permission, handler] = route;
     if (permission !== "identity") requireAccess(actor, permission);
     const data = await handler(payload, actor);

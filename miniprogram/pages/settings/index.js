@@ -2,6 +2,7 @@ const dataService = require("../../core/dataService");
 const accountService = require("../../core/accountService");
 const session = require("../../core/loginSession");
 const { registry } = require("../../plugins/index");
+const { PASSWORD_MIN_LEN, isValidPassword } = require("../../shared/constants");
 const ui = require("../../utils/ui");
 
 const { books, permitted } = require("../book/books");
@@ -16,6 +17,12 @@ const GROUPS = [
 const SHORT_NAMES = {
   handover: "交接班", history: "历史纠错", issues: "异常处理", quality: "质检复检",
   service: "设备维保", employees: "员工权限", workers: "写入授权",
+};
+
+const ROLE_NAMES = {
+  worker: "一般工人",
+  manager: "管理者",
+  admin: "系统管理员",
 };
 
 function menuFor(access) {
@@ -37,6 +44,13 @@ Page({
   data: {
     modeInfo: { mode: "local", env: "", label: "" },
     access: {},
+    roleLabel: "",
+    hasAccountSession: false,
+    changingPassword: false,
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+    passwordError: "",
     tabs: [
       { id: "production", title: "生产管理" },
       { id: "master", title: "基础资料" },
@@ -61,10 +75,78 @@ Page({
     this.loadData();
   },
 
+  onHide() {
+    if (this.data.changingPassword) {
+      this.setData({
+        changingPassword: false,
+        currentPassword: "",
+        newPassword: "",
+        confirmPassword: "",
+        passwordError: "",
+      });
+    }
+  },
+
   switchIdentity() {
     const preview = session.get()?.preview;
-    void accountService.logout().catch(() => ui.toast("平台退出请求暂未完成"));
+    void accountService.logout().catch(() => ui.toast("会话退出请求暂未完成"));
     wx.reLaunch({ url: preview ? "/pages/login/index?preview=1" : "/pages/login/index" });
+  },
+
+  togglePasswordForm() {
+    if (this._submitting) return;
+    this.setData({
+      changingPassword: !this.data.changingPassword,
+      currentPassword: "",
+      newPassword: "",
+      confirmPassword: "",
+      passwordError: "",
+    });
+  },
+
+  onPasswordInput(e) {
+    const field = e?.currentTarget?.dataset?.field;
+    if (!["currentPassword", "newPassword", "confirmPassword"].includes(field)) return;
+    this.setData({ [field]: e.detail.value, passwordError: "" });
+  },
+
+  async onSubmitPassword() {
+    if (this._submitting || !this.data.changingPassword) return;
+    const { currentPassword, newPassword, confirmPassword } = this.data;
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      this.setData({ passwordError: "请完整填写当前密码与新密码" });
+      return;
+    }
+    if (!isValidPassword(newPassword)) {
+      this.setData({ passwordError: `新密码长度须为 ${PASSWORD_MIN_LEN}～128 位，且不能全为空格` });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      this.setData({ passwordError: "两次输入的新密码不一致" });
+      return;
+    }
+    if (newPassword === currentPassword) {
+      this.setData({ passwordError: "新密码不能与当前密码相同" });
+      return;
+    }
+
+    return ui.withSubmission(this, async () => {
+      try {
+        await accountService.changePassword({ currentPassword, newPassword });
+        this.setData({
+          changingPassword: false,
+          currentPassword: "",
+          newPassword: "",
+          confirmPassword: "",
+          passwordError: "",
+          hasAccountSession: Boolean(session.get()),
+          access: { ...this.data.access, mustChangePassword: false },
+        });
+        ui.success("密码已修改");
+      } catch (err) {
+        this.setData({ passwordError: err.message || "修改密码失败" });
+      }
+    });
   },
 
   onTabChange(e) {
@@ -77,7 +159,11 @@ Page({
     try {
       const access = await dataService.getAccess();
       if (seq !== this._loadSeq) return;
-      this.setData({ access, groups: menuFor(access) });
+      this.setData({
+        access,
+        roleLabel: ROLE_NAMES[access.role] || "",
+        groups: menuFor(access),
+      });
       if (!access.role) return;
       const master = await dataService.getMasterData();
       if (seq !== this._loadSeq) return;
@@ -91,22 +177,6 @@ Page({
     } catch (err) {
       if (seq === this._loadSeq) ui.toast(err.message || "加载配置失败");
     }
-  },
-
-  subscribe(e) {
-    const templateId=this.data.access.noticeTemplate;
-    if (!templateId || this._submitting) return;
-    const change=active=>ui.withSubmission(this,async()=>{
-      try {
-        await dataService.operate({op:"notice",templateId,active});
-        ui.success(active?"已订阅一次":"已停止提醒");
-      } catch(error) { ui.toast(error.message); }
-    });
-    if (e.currentTarget.dataset.stop) return change(false);
-    wx.requestSubscribeMessage({tmplIds:[templateId],success:r=>{
-      if (r[templateId]==="accept") change(true);
-      else ui.toast("未获得订阅授权");
-    },fail:()=>ui.toast("请检查订阅权限及模板")});
   },
 
   async onTogglePlugin(e) {

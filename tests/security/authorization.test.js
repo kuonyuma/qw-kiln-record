@@ -98,8 +98,11 @@ describe("撤销权限矩阵", () => {
     assert.equal(canDelete({ role: "manager", canWrite: true, canManageBusiness: true, openId: "u-manager" }), true);
   });
 
-  test("获得写入授权的一般工人可撤销自己的记录", () => {
+  test("获得写入授权的一般工人可撤销自己的记录（兼容新 operatorId 与旧 operatorOpenId）", () => {
     assert.equal(canDelete({ role: "worker", canWrite: true, openId: "u-owner" }), true);
+    const newRecord = { _id: "o2", bizDate: BIZ_DATE, recordedAt: `${BIZ_DATE} 09:00:00`, operatorId: "w-01", weightKg: 1 };
+    assert.equal(canDelete({ role: "worker", canWrite: true, userId: "w-01" }, newRecord), true);
+    assert.equal(canDelete({ role: "worker", canWrite: true, userId: "w-02" }, newRecord), false);
   });
 
   test("一般工人不能撤销他人记录", () => {
@@ -268,18 +271,21 @@ describe("数据脱敏与模块设置", () => {
     assert.match(futureCost.errMsg, /日期/);
 
     const empNoTeam = await svc.call("operate", {
-      op: "employee", openId: "u-new-worker", name: "王五", role: "worker", active: "启用", revision: 0,
+      op: "employee", userId: "u-new-worker", name: "王五", role: "worker",
+      active: "启用", initialPassword: "InitPass123", revision: 0,
     });
     assert.equal(empNoTeam.success, true, empNoTeam.errMsg);
     assert.equal(empNoTeam.data.team, "");
     assert.equal(empNoTeam.data.writeGrant, null);
+    assert.equal(empNoTeam.data.mustChangePassword, true);
+    assert.equal("passwordHash" in empNoTeam.data, false);
   });
 
   test("更新员工时省略 team 保留原班组，显式传入空串才清空", async () => {
     const svc = await bootSeeded("u-admin", { "u-admin": "admin" });
     const created = await svc.call("operate", {
-      op: "employee", openId: "u-team-worker", name: "赵六", team: "甲班",
-      role: "worker", active: "启用", revision: 0,
+      op: "employee", userId: "u-team-worker", name: "赵六", team: "甲班",
+      role: "worker", active: "启用", initialPassword: "InitPass123", revision: 0,
     });
     assert.equal(created.success, true, created.errMsg);
     assert.equal(created.data.team, "甲班");

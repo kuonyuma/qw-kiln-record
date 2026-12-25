@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const Module = require("node:module");
-const { COLLECTIONS: C } = require("../shared/constants");
+const path = require("node:path");
+const { COLLECTIONS: C, SESSION_TTL_MS } = require("../shared/constants");
 
 // CloudBase 事务桩。读操作使用事务快照，写入只在提交时可见，写冲突重跑回调。
 function createDatabaseStub() {
@@ -63,6 +64,14 @@ function createDatabaseStub() {
       doc: (id) => ({
         async get() {
           return { data: structuredClone(table(name).get(id) || null) };
+        },
+        async set({ data }) {
+          table(name).set(id, { ...structuredClone(data), _id: id });
+        },
+        async update({ data }) {
+          const current = table(name).get(id);
+          assert.ok(current, "更新目标文档应存在");
+          table(name).set(id, { ...structuredClone(current), ...structuredClone(data), _id: id });
         },
       }),
       aggregate: () => ({
@@ -158,24 +167,79 @@ function createDatabaseStub() {
 }
 
 function loadService(stub) {
-  let openId;
+  let openId = "wx-verify-device";
   const load = Module._load;
+  const serviceDir = path.resolve(__dirname, "..", "cloudfunctions", "productionService");
+  for (const key of Object.keys(require.cache)) {
+    if (key.startsWith(serviceDir)) delete require.cache[key];
+  }
   let main;
+  let accountAuth;
   try {
     Module._load = function (name, ...args) {
       if (name === "wx-server-sdk") {
-        return { init() {}, database: () => stub.db, getWXContext: () => ({ OPENID: openId }) };
+        return {
+          init() {},
+          database: () => stub.db,
+          createCollection: (col) => stub.db.createCollection(col),
+          getWXContext: () => ({ OPENID: openId }),
+        };
       }
       return load.call(this, name, ...args);
     };
     ({ main } = require("../cloudfunctions/productionService/index"));
+    accountAuth = require("../cloudfunctions/productionService/lib/accountAuth");
   } finally {
     Module._load = load;
   }
-  return (action, payload, actor = "operator-1") => {
-    openId = actor;
-    return main({ action, payload });
+
+  const tokens = new Map();
+
+  async function ensureToken(actor) {
+    if (!actor) return "";
+    if (tokens.has(actor)) return tokens.get(actor);
+    const rawToken = `verify_session_${Buffer.from(String(actor)).toString("base64url").padEnd(20, "0")}`;
+    const sid = accountAuth.sessionDocId(rawToken);
+    let userSessionVersion = 0;
+    try {
+      userSessionVersion = stub.table(C.USERS).get(actor)?.sessionVersion || 0;
+    } catch {
+      userSessionVersion = 0;
+    }
+    await stub.seed(C.SESSIONS, [{
+      _id: sid,
+      userId: actor,
+      userSessionVersion,
+      expiresAt: Date.now() + SESSION_TTL_MS,
+      revoked: false,
+      createdAtMs: Date.now(),
+      lastSeenAtMs: Date.now(),
+    }]);
+    return rawToken;
+  }
+
+  const call = async (action, payload, actor = "operator-1") => {
+    openId = actor ? `wx-${actor}` : "";
+    const accessToken = await ensureToken(actor);
+    return main({ action, payload, ...(accessToken ? { accessToken } : {}) });
   };
+
+  call.login = async (username, password, deviceOpenId = "wx-login-device") => {
+    openId = deviceOpenId;
+    const res = await main({ action: "accountLogin", payload: { username, password } });
+    if (res.success && res.data?.accessToken) {
+      tokens.set(res.data.userId, res.data.accessToken);
+    }
+    return res;
+  };
+  call.logout = async (actor) => {
+    const accessToken = tokens.get(actor);
+    tokens.delete(actor);
+    return main({ action: "accountLogout", payload: {}, accessToken });
+  };
+  call.clearToken = (actor) => tokens.delete(actor);
+  call.hashPassword = accountAuth.hashPassword;
+  return call;
 }
 
 async function verifyProductionService() {
@@ -183,14 +247,17 @@ async function verifyProductionService() {
   const call = loadService(stub);
   const today = "2026-12-07";
   const yesterday = "2026-12-06";
-  const oldBootstrap = process.env.KILN_ADMIN_OPENIDS;
-  process.env.KILN_ADMIN_OPENIDS = "test-bootstrap";
+  const oldBootUser = process.env.KILN_BOOTSTRAP_ADMIN_USER;
+  const oldBootPass = process.env.KILN_BOOTSTRAP_ADMIN_PASS;
+  process.env.KILN_BOOTSTRAP_ADMIN_USER = "test-bootstrap";
+  process.env.KILN_BOOTSTRAP_ADMIN_PASS = "BootPass123!";
   try {
-    const guest = await call("getAccess", {}, "outsider");
-    assert.equal(guest.data.openId, "outsider");
-    assert.equal(guest.data.role, "");
-    assert.equal((await call("getDailyReport", { openId: "test-bootstrap" }, "outsider")).code, "ACCESS_PENDING");
     assert.equal((await call("getAccess", {}, "")).code, "UNAUTHENTICATED");
+    assert.equal((await call.login("test-bootstrap", "wrong-pass")).code, "UNAUTHENTICATED");
+    const bootLogin = await call.login("test-bootstrap", "BootPass123!");
+    assert.equal(bootLogin.success, true, bootLogin.errMsg);
+    assert.equal(bootLogin.data.role, "admin");
+    assert.equal((await call("getDailyReport", {}, "outsider")).code, "ACCESS_PENDING");
 
     const initialized = await Promise.all(["seed-1", "seed-2"].map((clientRequestId) =>
       call("initCollections", { clientRequestId }, "test-bootstrap")));
@@ -200,10 +267,10 @@ async function verifyProductionService() {
     assert.equal(stub.table(C.PRODUCTS).size, 16);
     assert.equal(stub.table(C.STAFF).size, 3);
     await stub.seed(C.USERS, [
-      { _id: "admin", role: "admin" },
-      { _id: "operator-1", role: "operator" },
-      { _id: "operator-2", role: "operator" },
-      { _id: "viewer", role: "viewer" },
+      { _id: "admin", role: "admin", active: true },
+      { _id: "operator-1", role: "operator", active: true },
+      { _id: "operator-2", role: "operator", active: true },
+      { _id: "viewer", role: "viewer", active: true },
       { _id: "inactive", role: "operator", active: false },
     ]);
     assert.equal((await call("getDailyReport", {}, "inactive")).code, "ACCESS_PENDING");
@@ -316,13 +383,14 @@ async function verifyProductionService() {
     assert.equal((await call("operate",correct,"operator-2")).code,"FORBIDDEN");
     assert((await call("operate",correct)).success);
     assert.equal((await call("operate",correct)).code,"STALE_RECORD");
-    const employee = {op:"employee",openId:"worker3",name:"张三",role:"operator",team:"白",active:"启用",revision:0};
+    const employee = {op:"employee",userId:"worker3",name:"张三",role:"operator",team:"白",active:"启用",initialPassword:"Worker3Pass!",revision:0};
     assert.equal((await call("operate", employee)).code,"FORBIDDEN");
     assert((await call("operate",employee,"admin")).success);
+    assert.equal((await call.login("worker3", "Worker3Pass!")).success, true);
     assert((await call("getAccess",{},"worker3")).data.canWrite);
     assert((await call("operate",{...employee,active:"停用",revision:1},"admin")).success);
-    assert.equal((await call("getAccess",{},"worker3")).data.role,"");
-    assert.equal((await call("operate",{...employee,openId:"admin"},"admin")).success,false);
+    assert.equal((await call("getAccess",{},"worker3")).code,"ACCESS_PENDING");
+    assert.equal((await call("operate",{...employee,userId:"admin"},"admin")).success,false);
     const audit = await call("queryBook", {kind:"audit",bizDate:today}, "admin");
     assert(audit.data.some(r => r.action === "addOutputRecord"));
     assert.equal((await call("queryBook", {kind:"audit"})).code,"FORBIDDEN");
@@ -397,8 +465,10 @@ async function verifyProductionService() {
     assert(pages.every((read) => read.field === "_id"));
     console.log("[PASS] 超过 200 条产量按主键分页无重复，批次汇总准确，旧重复窑炉不会重复计入总产量");
   } finally {
-    if (oldBootstrap === undefined) delete process.env.KILN_ADMIN_OPENIDS;
-    else process.env.KILN_ADMIN_OPENIDS = oldBootstrap;
+    if (oldBootUser === undefined) delete process.env.KILN_BOOTSTRAP_ADMIN_USER;
+    else process.env.KILN_BOOTSTRAP_ADMIN_USER = oldBootUser;
+    if (oldBootPass === undefined) delete process.env.KILN_BOOTSTRAP_ADMIN_PASS;
+    else process.env.KILN_BOOTSTRAP_ADMIN_PASS = oldBootPass;
   }
 }
 

@@ -116,15 +116,60 @@ const books = {
   },
   employees: {
     name: "员工及权限", admin: true,
-    hint: "填写员工配置页中的 OpenID。停用后下次请求即失效。演示模式仅模拟名单。",
-    view: r => ({
+    hint: "登录账号创建后不可修改。停用、变更角色或重置密码后，该员工原有登录状态立即失效。演示模式仅模拟名单。",
+    view: (r, a) => ({
       title: (r.name || r._id) + " · " + (ROLE_LABELS[ROLE_OPTIONS.indexOf(r.role)] || r.role || "未设置"),
-      detail: [r.title, r.team, r.active ? "启用" : "停用", r._id].filter(Boolean).join("  "),
+      detail: [
+        "账号 " + r._id,
+        a?.userId === r._id && "当前登录",
+        r.title,
+        r.team,
+        r.active ? "启用" : "停用",
+        r.mustChangePassword && "待改初始密码",
+      ].filter(Boolean).join("  "),
     }),
-    actions: r => [{ label:r ? "调整账号" : "添加员工", op:"employee", extra:r ? {openId:r._id} : {},
-      fields:[...(!r ? [field("openId","员工 OpenID")] : []),field("name","姓名"),field("team","班组（选填）","text",[],r?.team || ""),
-        field("title","职务（选填，如班长 / 小组长 / 经理）","text",[],r?.title || ""), roleField(r?.role),
-        field("active","账号状态",null,["启用","停用"],r?.active === false ? "停用" : "启用")] }],
+    actions: (r, a) => {
+      if (!r) {
+        return [{
+          label: "添加员工",
+          op: "employee",
+          extra: {},
+          fields: [
+            field("userId", "登录账号（2～32 位字母、数字、._-）"),
+            field("name", "姓名"),
+            field("initialPassword", "初始密码（至少 6 位）", "password"),
+            field("team", "班组（选填）", "text", [], ""),
+            field("title", "职务（选填，如班长 / 小组长 / 经理）", "text", [], ""),
+            roleField("worker"),
+            field("active", "账号状态", null, ["启用", "停用"], "启用"),
+          ],
+        }];
+      }
+      if (a?.userId && r._id === a.userId) return [];
+      return [
+        {
+          label: "调整账号",
+          op: "employee",
+          extra: { userId: r._id },
+          fields: [
+            field("name", "姓名"),
+            field("team", "班组（选填）", "text", [], r.team || ""),
+            field("title", "职务（选填，如班长 / 小组长 / 经理）", "text", [], r.title || ""),
+            roleField(r.role),
+            field("active", "账号状态", null, ["启用", "停用"], r.active === false ? "停用" : "启用"),
+          ],
+        },
+        {
+          label: "重置密码",
+          op: "resetPassword",
+          extra: { userId: r._id },
+          fields: [
+            field("newPassword", "新密码（至少 6 位）", "password"),
+            field("reason", "重置说明（选填）", "text", [], ""),
+          ],
+        },
+      ];
+    },
   },
   workers: {
     name: "写入授权", manager: true,
@@ -136,14 +181,14 @@ const books = {
         : "授权已过期";
       return {
         title: (r.name || r._id) + " · " + status,
-        detail: [r.title, r.team, grant && grant.reason, r._id].filter(Boolean).join("  "),
+        detail: ["账号 " + r._id, r.title, r.team, grant && grant.reason].filter(Boolean).join("  "),
       };
     },
     actions: r => !r ? [] : [
-      { label: "授予写入权限", op: "grantWrite", extra: { openId: r._id },
+      { label: "授予写入权限", op: "grantWrite", extra: { userId: r._id },
         fields: [field("days", "有效天数（1~7；系统管理员填 0 表示长期）", "digit", [], "1"),
           field("reason", "授权原因（必填）")] },
-      ...(r.writeGrant ? [{ label: "收回写入权限", op: "revokeWrite", extra: { openId: r._id },
+      ...(r.writeGrant ? [{ label: "收回写入权限", op: "revokeWrite", extra: { userId: r._id },
         fields: [field("reason", "收回原因（必填）")] }] : []),
     ],
   },

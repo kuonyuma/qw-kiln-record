@@ -28,17 +28,18 @@ async function callCloud(action, payload = {}, logoutToken) {
     });
   } catch (error) {
     console.error("云函数调用失败", action, error);
-    throw Object.assign(new Error("云服务连接失败，请稍后重试"),{code:"NETWORK"});
+    throw Object.assign(new Error("云服务连接失败，请稍后重试"), { code: "NETWORK" });
   }
   const result = res && res.result;
   if (!result || !result.success) {
     const message = action === "accountLogin" && result?.code === "UNKNOWN_ACTION"
-      ? "当前云环境尚未更新账号登录功能，可在开发者工具使用本地演示"
+      ? "当前云环境尚未更新账号登录云函数，请先重新上传部署 productionService"
       : result?.errMsg || "云函数调用失败";
     const error = new Error(message);
     error.code = result && result.code;
-    if (action === "accountLogin" && error.code === "ACCESS_PENDING") error.openId = result.data?.openId;
-    if (!accountAction && session.get() === active && ["UNAUTHENTICATED", "ACCESS_PENDING"].includes(error.code)) {
+    const current = session.get();
+    if (!accountAction && current?.accessToken === active?.accessToken &&
+        ["UNAUTHENTICATED", "ACCESS_PENDING"].includes(error.code)) {
       session.clear();
       openPendingLogin();
     }
@@ -51,6 +52,7 @@ module.exports = {
   name: "cloud",
   login: (input) => callCloud("accountLogin", input),
   logout: (accessToken) => callCloud("accountLogout", {}, accessToken),
+  changePassword: (payload) => callCloud("changePassword", payload),
   queryBook: (p) => callCloud("queryBook", p),
   operate: (p) => callCloud("operate", p),
   initCloudCollections: (payload) => callCloud("initCollections", payload),
