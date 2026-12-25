@@ -191,6 +191,39 @@
   margin-bottom: 20rpx;
 }
 
+.account-summary {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.account-notice {
+  margin-bottom: 16rpx;
+  padding: 14rpx 18rpx;
+  border-radius: 12rpx;
+  background: var(--status-amber-bg);
+  border: 1rpx solid var(--status-amber-border);
+  color: var(--status-amber-text);
+  font-size: 24rpx;
+  line-height: 1.5;
+}
+
+.password-panel {
+  margin-top: 8rpx;
+  padding-top: 16rpx;
+  border-top: 1rpx solid var(--border-divider);
+}
+
+.password-error {
+  margin-top: 12rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 10rpx;
+  background: var(--status-danger-surface);
+  border: 1rpx solid var(--status-danger-border);
+  color: var(--status-danger-text);
+  font-size: 24rpx;
+}
+
 .btn-row {
   display: flex;
   gap: 14rpx;

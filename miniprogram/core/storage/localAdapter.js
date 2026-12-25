@@ -19,17 +19,40 @@ const registry = require("../pluginRegistry");
 
 const session = require("../loginSession");
 
+const PREVIEW_NAMES = {
+  worker: "演示操作员",
+  manager: "演示班组长",
+  admin: "演示管理员",
+};
+
 function previewActor() {
   const active = session.get();
   if (!active?.preview) return DEMO_ACTOR;
   const role = active.role;
-  return { ...DEMO_ACTOR, role, openId: "demo-" + role, canManage: role === "admin",
-    canManageBusiness: role !== "worker", canWrite: role !== "worker" };
+  const userId = active.userId || ("demo-" + role);
+  return {
+    ...DEMO_ACTOR,
+    role,
+    userId,
+    name: active.name || PREVIEW_NAMES[role] || userId,
+    canManage: role === "admin",
+    canManageBusiness: role !== "worker",
+    canWrite: role !== "worker",
+  };
 }
 
 const STORAGE_KEY = "kiln_tracker_local_db_v1";
-const DEMO_ACTOR = { demo:true, openId:"demo", role: "admin", canManage: true, canManageBusiness: true, canWrite: true,
-  writeGrant: null };
+const DEMO_ACTOR = {
+  demo: true,
+  userId: "demo",
+  name: "演示管理员",
+  role: "admin",
+  mustChangePassword: false,
+  canManage: true,
+  canManageBusiness: true,
+  canWrite: true,
+  writeGrant: null,
+};
 
 const COLLECTION_KEY_MAP = {
   [COLLECTIONS.OUTPUTS]: "outputs",
@@ -63,7 +86,7 @@ function createLocalContext() {
     shift,
     nowStr: nowEast8Str(nowMs),
     nowMs,
-    operatorOpenId: previewActor().openId,
+    operatorId: previewActor().userId,
   };
 }
 
@@ -81,6 +104,7 @@ function ensureLocalEntryEnabled(pluginId) {
 function localStore(db) {
   const rows = (col) => db[tables[col] || col] || (db[tables[col] || col] = []);
   return {
+    hashPassword: () => "demo-hash",
     range:(col,start,end)=>rows(col).filter(r=>r.bizDate>=start && r.bizDate<=end),
     master(col,code) {
       if (!rows(col).some(r=>r.code===code && r.active!==false)) throw new BusinessError("基础资料不可用");
@@ -197,6 +221,10 @@ module.exports = {
     return previewActor();
   },
 
+  async changePassword() {
+    throw new BusinessError("本地演示账号使用固定演示密码，无需修改");
+  },
+
   async getMasterData() {
     const db = loadDb();
     return {
@@ -259,7 +287,8 @@ module.exports = {
 
   async getRecordContext(bizDate) {
     const [master, hints] = await Promise.all([this.getMasterData(), this.getRecordHints(bizDate)]);
-    return { ...master, hints, canWrite: previewActor().canWrite, writeGrant: null };
+    const actor = previewActor();
+    return { ...master, hints, canWrite: actor.canWrite, writeGrant: null, userId: actor.userId };
   },
 
   async addOutputRecord(payload = {}) {

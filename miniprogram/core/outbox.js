@@ -22,7 +22,8 @@ function remove(env,user,id) {
 }
 async function replay(env,user,adapter) {
   const access=await adapter.getAccess();
-  if (user!==access.openId || !access.canWrite) throw new Error("账号变更或写入权限已失效，请联系管理者");
+  const activeUser=access.userId || access.openId;
+  if (!activeUser || user!==activeUser || !access.canWrite) throw new Error("账号变更或写入权限已失效，请联系管理者");
   for (const row of list(env,user)) {
     if (row.conflict) break;
     if (!actions.includes(row.action) || row.body.offlineOwner!==user) throw new Error("账号或操作无效");

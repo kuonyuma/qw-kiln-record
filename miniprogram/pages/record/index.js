@@ -154,7 +154,7 @@ Page({
     try {
       const master = await dataService.getRecordContext(bizDate);
       if (seq !== this._loadSeq || bizDate !== this.data.bizDate) return;
-      this.owner=master.openId;
+      this.owner = master.userId || "";
       this.showPending();
       registry.applyCloudOverrides(master.pluginOverrides);
       this.syncPlugins();

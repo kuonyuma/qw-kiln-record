@@ -85,7 +85,7 @@ async function getRecordHints(payload, actor) {
   const [outputs, energies] = await Promise.all([
     readDateRecords(COLLECTIONS.OUTPUTS, bizDate, {
       _id: true, bizDate: true, furnaceCode: true, shift: true, productCode: true,
-      weightKg: true, recordedAt: true, createdAtMs: true, operatorOpenId: true,
+      weightKg: true, recordedAt: true, createdAtMs: true, operatorId: true, operatorOpenId: true,
     }),
     fetchAll(COLLECTIONS.ENERGIES, { bizDate }),
   ]);
@@ -94,7 +94,7 @@ async function getRecordHints(payload, actor) {
 
 async function getRecordContext(payload, actor) {
   const [master, hints] = await Promise.all([getMasterData(), getRecordHints(payload, actor)]);
-  return { ...master, hints, canWrite: actor.canWrite, writeGrant: actor.writeGrant || null, openId:actor.openId };
+  return { ...master, hints, canWrite: actor.canWrite, writeGrant: actor.writeGrant || null, userId: actor.userId };
 }
 
 async function exportDailyCsv(payload, actor) {

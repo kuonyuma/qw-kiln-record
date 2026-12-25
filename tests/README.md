@@ -36,7 +36,7 @@ node tests/security/csv-injection.test.js   # 单个文件直接跑
 
 - `helpers/cloud-harness.js`
   用内存实现替换 `wx-server-sdk`，从而直接测试云函数 handlers，不需要真实云环境。
-  `bootService()` 返回的实例支持 `setOpenId()` 切换角色、`setClock()` 固定时间。
+  `bootService()` 返回的实例支持 `setUser()` / `setOpenId()` 切换测试账号、`setWxOpenId()` 模拟切换微信设备、`setClock()` 固定时间。
 - `helpers/fixtures.js`
   记录、窑炉、批次的工厂函数，字段形状与生产数据一致。
 

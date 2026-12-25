@@ -1,11 +1,35 @@
 const {
   COLLECTIONS: C, SHIFTS, ROLES, ROLE_VALUES, WRITE_GRANT_MANAGER_MAX_MS,
+  normalizeUsername, isValidUsername, isValidPassword,
   normalizeRole, isBusinessManager, isSystemAdmin,
 } = require("./constants");
 const { BusinessError, readBizDate } = require("./domainRules");
 
 function check(ok, message, code) {
   if (!ok) throw new BusinessError(message, code);
+}
+
+function actorKey(actor) {
+  return actor?.userId || actor?.openId || "";
+}
+
+function ctxOperator(ctx) {
+  return ctx?.operatorId || ctx?.operatorOpenId || "";
+}
+
+function accountId(raw) {
+  const id = normalizeUsername(raw);
+  check(isValidUsername(id), "员工账号须为 2～32 位字母、数字、点、下划线或短横线，且以字母或数字开头");
+  return id;
+}
+
+function publicUser(doc) {
+  if (!doc) return null;
+  const {
+    passwordHash, failedLoginCount, lockUntilMs, sessionVersion, authUid,
+    ...safe
+  } = doc;
+  return safe;
 }
 
 function text(value, max = 120, required = true) {
@@ -33,9 +57,12 @@ function version(row, payload) {
 }
 
 function auditEntry(ctx, action, target, before, after, reason) {
-  return { bizDate: ctx.bizDate, createdAt: ctx.nowStr, createdAtMs: ctx.nowMs,
-    operator: ctx.operatorOpenId || "demo", action, target: target || "",
-    before: before || null, after: ctx.auditResult || after || null, reason: typeof reason==="string" ? reason.slice(0,200) : "" };
+  const entry = { bizDate: ctx.bizDate, createdAt: ctx.nowStr, createdAtMs: ctx.nowMs,
+    operator: ctxOperator(ctx) || "demo", action, target: target || "",
+    before: before || null, after: ctx.auditResult || after || null,
+    reason: typeof reason==="string" ? reason.slice(0,200) : "" };
+  if (ctx?.wxOpenId) entry.wxOpenId = ctx.wxOpenId;
+  return entry;
 }
 
 const recordFields = {
@@ -55,7 +82,7 @@ async function create(store, kind, p, ctx, fields, id) {
   const bizDate = readBizDate(p.bizDate, ctx.bizDate);
   check(!ctx.bizDate || bizDate <= ctx.bizDate, "业务日期不能晚于今天");
   const data = { kind, bizDate, revision:1,
-    owner:ctx.operatorOpenId, createdAt:ctx.nowStr, createdAtMs:ctx.nowMs, ...fields };
+    owner:ctxOperator(ctx), createdAt:ctx.nowStr, createdAtMs:ctx.nowMs, ...fields };
   if (!id) return store.add(C.WORK,data);
   version(await store.get(C.WORK,id), {revision:0});
   return store.put(C.WORK,id,data);
@@ -201,32 +228,37 @@ const readers = {
     return SHIFTS.map(({code,name}) => {
       const energy = selectEnergyRecord(gas.filter(r=>r.shift === code));
       const row = rows.find(r=>r.shift === code);
-      return { ...row, shift:code, name, mine:!!row && row.owner === actor.openId,
+      return { ...row, shift:code, name, mine:!!row && row.owner === actorKey(actor),
         gas:energy && !energy.deleted ? energy.gasM3 : "未录入",
         weight:round(outputs.filter(r=>r.shift===code && !r.deleted).reduce((s,r)=>s+r.weightKg,0)) };
     });
   },
   async history(store, p, actor, ctx) {
     const bizDate = readBizDate(p.bizDate, ctx.bizDate);
+    const currentUserId = actorKey(actor);
     const results = await Promise.all(Object.keys(recordFields).map(async table => {
       const rawRows = await store.list(table, { bizDate });
       const rows = table === C.ENERGIES
         ? SHIFTS.map(({ code }) => selectEnergyRecord(rawRows.filter(r => r.shift === code))).filter(Boolean)
         : rawRows;
-      return rows.filter(r => !r.deleted).map(({operatorOpenId, deletedBy, ...r}) => ({
-        ...r, table, ...Object.fromEntries(["recordedAt","measuredAt","eventTime"].filter(k=>r[k])
-          .map(k=>[k,normalizeBizDateTime(r.bizDate,r[k])])), mine: !!actor.openId && actor.openId === operatorOpenId,
-        editable: !stateEvent(r) && (isBusinessManager(actor) || (actor.canWrite && !!actor.openId && actor.openId === operatorOpenId)),
-      }));
+      return rows.filter(r => !r.deleted).map(({operatorId, operatorOpenId, deletedBy, ...r}) => {
+        const owner = operatorId || operatorOpenId || "";
+        return {
+          ...r, table, ...Object.fromEntries(["recordedAt","measuredAt","eventTime"].filter(k=>r[k])
+            .map(k=>[k,normalizeBizDateTime(r.bizDate,r[k])])), mine: !!currentUserId && currentUserId === owner,
+          editable: !stateEvent(r) && (isBusinessManager(actor) || (actor.canWrite && !!currentUserId && currentUserId === owner)),
+        };
+      });
     }));
     return [].concat(...results);
   },
   async employees(store, p, actor) {
     check(isSystemAdmin(actor), "仅系统管理员可查看", "FORBIDDEN");
     const rows = await store.list(C.USERS, {});
-    return rows.map(({ _id, name, role, team, title, active, revision, writeGrant }) => ({
+    return rows.map(({ _id, name, role, team, title, active, revision, writeGrant, mustChangePassword }) => ({
       _id, name: name || "", role: normalizeRole(role), team: team || "", title: title || "",
       active: active !== false, revision: revision || 0, writeGrant: writeGrant || null,
+      mustChangePassword: Boolean(mustChangePassword),
     }));
   },
   async workers(store, p, actor, ctx) {
@@ -250,7 +282,10 @@ const readers = {
   async audit(store, p, actor, ctx) {
     requireManager(actor);
     const rows = await store.list(C.AUDIT, { bizDate: readBizDate(p.bizDate, ctx.bizDate) });
-    return isSystemAdmin(actor) ? rows : rows.filter(r => r.action !== "employee");
+    const adminOnlyActions = new Set(["employee", "resetPassword", "bootstrapAdmin", "changePassword"]);
+    return isSystemAdmin(actor)
+      ? rows
+      : rows.filter(r => !adminOnlyActions.has(r.action)).map(({ wxOpenId, ...rest }) => rest);
   },
 };
 
@@ -281,12 +316,12 @@ const commands = {
   claim(store,p,actor,ctx) {
     return update(store,"issue",p,ctx,old=>{
       check(old.status==="待处理","该异常已有人处理");
-      return {status:"处理中",handler:ctx.operatorOpenId};
+      return {status:"处理中",handler:ctxOperator(ctx)};
     });
   },
   resolve(store,p,actor,ctx) {
     return update(store,"issue",p,ctx,old=>{
-      check(old.status==="处理中" && (isBusinessManager(actor) || old.handler===ctx.operatorOpenId),"请由处理人关闭");
+      check(old.status==="处理中" && (isBusinessManager(actor) || old.handler===ctxOperator(ctx)),"请由处理人关闭");
       return {status:"已关闭",solution:text(p.note,200)};
     });
   },
@@ -303,7 +338,7 @@ const commands = {
   retest(store,p,actor,ctx) {
     return update(store,"quality",p,ctx,old=>{
       check(!old.original && old.result==="不合格" && ["合格","不合格"].includes(p.result),"复检状态无效");
-      return {original:old.result,result:p.result,retest:text(p.note),inspector:ctx.operatorOpenId};
+      return {original:old.result,result:p.result,retest:text(p.note),inspector:ctxOperator(ctx)};
     });
   },
 
@@ -346,25 +381,28 @@ const commands = {
       "shift_"+date+"_"+p.shift);
   },
   accept(store,p,actor,ctx) {
+    const operator = ctxOperator(ctx);
     return update(store,"handover",p,ctx,old=>{
       check(old.status==="待接班","已接班");
-      check(actor.demo || old.owner!==ctx.operatorOpenId,"交接双方须为不同账号");
-      return {status:"已接班",reply:text(p.note,200),receiver:ctx.operatorOpenId};
+      check(actor.demo || old.owner!==operator,"交接双方须为不同账号");
+      return {status:"已接班",reply:text(p.note,200),receiver:operator};
     });
   },
 
   async correct(store, p, actor, ctx) {
     check(typeof p.table === "string" && Object.prototype.hasOwnProperty.call(recordFields,p.table),"无效台账");
     const old = await store.get(p.table, key(p.id));
+    const currentUserId = actorKey(actor);
+    const owner = old?.operatorId || old?.operatorOpenId || "";
     check(old && !old.deleted && !stateEvent(old) &&
-      (isBusinessManager(actor) || Boolean(actor.openId && old.operatorOpenId === actor.openId)),
+      (isBusinessManager(actor) || Boolean(currentUserId && owner === currentUserId)),
       "仅本人或管理者可纠错，炉况变更除外","FORBIDDEN");
     version(old, p);
     text(p.reason);
     ctx.before = { ...old };
     const { _id, ...data } = old;
     if (p.revoke === true) {
-      Object.assign(data,{deleted:true,deletedBy:actor.openId || "demo",deletedAt:ctx.nowStr});
+      Object.assign(data,{deleted:true,deletedBy:currentUserId || "demo",deletedAt:ctx.nowStr});
     } else {
       for (const field of recordFields[p.table]) {
         if (field === "note" || field === "detail") data[field] = text(p[field] ?? "",200,false);
@@ -383,19 +421,22 @@ const commands = {
 
   async employee(store, p, actor, ctx) {
     check(isSystemAdmin(actor), "仅系统管理员可管理账号", "FORBIDDEN");
-    const id = key(p.openId);
-    check(id !== actor.openId && !store.isBootstrap?.(id), "不可更改本人或环境管理员");
+    const id = accountId(p.userId ?? p.openId);
+    check(id !== actorKey(actor), "不可在此更改本人账号");
     const requestedRole = p.role;
     const role = normalizeRole(requestedRole);
     check(ROLE_VALUES.includes(role) && ["启用","停用"].includes(p.active), "无效角色或状态");
     const old = await store.get(C.USERS, id);
+    if (!old && (p.revision || 0) === 0) {
+      check(isValidPassword(p.initialPassword), "新建账号须设置 6～128 位初始密码");
+    }
     version(old, p);
-    ctx.before = old && { ...old };
+    ctx.before = publicUser(old);
     const active = p.active === "启用";
     const previousRole = normalizeRole(old?.role);
     const wasActiveAdmin = Boolean(old && old.active !== false && previousRole === ROLES.ADMIN);
     const willBeActiveAdmin = active && role === ROLES.ADMIN;
-    if (wasActiveAdmin && !willBeActiveAdmin && !store.hasBootstrapAdmins?.()) {
+    if (wasActiveAdmin && !willBeActiveAdmin) {
       const users = await store.list(C.USERS, {});
       const otherAdmins = users.filter(user => user._id !== id && user.active !== false &&
         normalizeRole(user.role) === ROLES.ADMIN);
@@ -410,14 +451,57 @@ const commands = {
     else if (requestedRole === "operator" && !writeGrant) {
       writeGrant = { untilMs: null, grantedBy: "migration", grantedAt: ctx.nowStr, reason: "旧角色入参兼容" };
     }
-    return store.put(C.USERS, id, { ...previous, role, active,
+    const authFields = old
+      ? {
+          sessionVersion: (!active || previousRole !== role) ? (old.sessionVersion || 0) + 1 : (old.sessionVersion || 0),
+        }
+      : {
+          passwordHash: typeof store.hashPassword === "function"
+            ? store.hashPassword(p.initialPassword)
+            : "hashed",
+          mustChangePassword: true,
+          sessionVersion: 0,
+          failedLoginCount: 0,
+          lockUntilMs: 0,
+          createdAt: ctx.nowStr,
+        };
+    const saved = await store.put(C.USERS, id, { ...previous, ...authFields, role, active,
       name:text(p.name,30), team, title, writeGrant, revision:p.revision+1, updatedAt:ctx.nowStr });
+    return publicUser(saved);
+  },
+
+  async resetPassword(store, p, actor, ctx) {
+    check(isSystemAdmin(actor), "仅系统管理员可重置密码", "FORBIDDEN");
+    const id = accountId(p.userId ?? p.openId);
+    check(id !== actorKey(actor), "本人密码请在系统设置中修改");
+    check(isValidPassword(p.newPassword), "新密码长度须为 6～128 位，且不能全为空格");
+    if (p.reason !== undefined) text(p.reason, 100, false);
+    const old = await store.get(C.USERS, id);
+    check(old, "目标账号不存在");
+    version(old, p);
+    ctx.before = publicUser(old);
+    const { _id, ...previous } = old;
+    const passwordHash = typeof store.hashPassword === "function"
+      ? store.hashPassword(p.newPassword)
+      : "hashed";
+    const saved = await store.put(C.USERS, id, {
+      ...previous,
+      passwordHash,
+      mustChangePassword: true,
+      failedLoginCount: 0,
+      lockUntilMs: 0,
+      sessionVersion: (old.sessionVersion || 0) + 1,
+      revision: p.revision + 1,
+      updatedAt: ctx.nowStr,
+    });
+    return publicUser(saved);
   },
 
   async grantWrite(store, p, actor, ctx) {
     requireManager(actor);
-    const id = key(p.openId);
-    check(id !== actor.openId, "不可给本人授权", "FORBIDDEN");
+    const currentUserId = actorKey(actor);
+    const id = accountId(p.userId ?? p.openId);
+    check(id !== currentUserId, "不可给本人授权", "FORBIDDEN");
     const reason = typeof p.reason === "string" ? p.reason.trim() : "";
     check(reason.length >= 2 && reason.length <= 100, "请填写授权原因（2～100 字）");
     const untilMs = p.untilMs;
@@ -435,26 +519,28 @@ const commands = {
     check(old && old.active !== false, "目标账号不存在或已停用");
     check(normalizeRole(old.role) === ROLES.WORKER, "仅可为一般工人授权写入");
     version(old, p);
-    ctx.before = { ...old };
+    ctx.before = publicUser(old);
     const { _id, ...previous } = old;
-    const writeGrant = { untilMs, grantedBy: actor.openId, grantedAt: ctx.nowStr, reason };
-    return store.put(C.USERS, id, { ...previous, role: ROLES.WORKER, writeGrant,
+    const writeGrant = { untilMs, grantedBy: currentUserId, grantedAt: ctx.nowStr, reason };
+    const saved = await store.put(C.USERS, id, { ...previous, role: ROLES.WORKER, writeGrant,
       revision: p.revision + 1, updatedAt: ctx.nowStr });
+    return publicUser(saved);
   },
 
   async revokeWrite(store, p, actor, ctx) {
     requireManager(actor);
-    const id = key(p.openId);
+    const id = accountId(p.userId ?? p.openId);
     const reason = typeof p.reason === "string" ? p.reason.trim() : "";
     check(reason.length >= 2 && reason.length <= 100, "请填写收回原因（2～100 字）");
     const old = await store.get(C.USERS, id);
     check(old, "账号不存在");
     check(normalizeRole(old.role) === ROLES.WORKER, "仅可收回一般工人的写入授权");
     version(old, p);
-    ctx.before = { ...old };
+    ctx.before = publicUser(old);
     const { _id, ...previous } = old;
-    return store.put(C.USERS, id, { ...previous, role: ROLES.WORKER, writeGrant: null,
+    const saved = await store.put(C.USERS, id, { ...previous, role: ROLES.WORKER, writeGrant: null,
       revision: p.revision + 1, updatedAt: ctx.nowStr });
+    return publicUser(saved);
   },
 };
 
@@ -471,8 +557,8 @@ async function execute(store, p, actor, ctx) {
   check(typeof p.op === "string" && Object.prototype.hasOwnProperty.call(commands, p.op), "无效操作");
   const result=await commands[p.op](store, p, actor, ctx);
   ctx.auditResult=result;
-  const {owner,handler,receiver,inspector,operatorOpenId,deletedBy,...publicResult}=result;
+  const {owner,handler,receiver,inspector,operatorId,operatorOpenId,deletedBy,...publicResult}=result;
   return publicResult;
 }
 
-module.exports = { query, execute, auditEntry, check, requireManager };
+module.exports = { query, execute, auditEntry, publicUser, check, requireManager };

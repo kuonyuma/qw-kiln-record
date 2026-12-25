@@ -60,6 +60,7 @@ module.exports = {
   resetLocalDemoData: () => getAdapter().resetDemoData(),
   initCloudCollections: () => writeRecord("initCloudCollections", {}),
   getAccess: () => getAdapter().getAccess(),
+  changePassword: (payload) => getAdapter().changePassword(payload),
   getMasterData: () => getAdapter().getMasterData(),
   getDashboard: (bizDate) => getAdapter().getDashboard(bizDate),
   getDailyReport: (bizDate) => getAdapter().getDailyReport(bizDate),

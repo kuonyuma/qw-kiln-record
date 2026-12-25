@@ -50,12 +50,14 @@ function buildShiftTimeline(records = []) {
 }
 
 function displayRecord(record, timeField, actor) {
-  const { operatorOpenId, ...item } = record;
+  const { operatorId, operatorOpenId, ...item } = record;
+  const owner = operatorId || operatorOpenId || "";
+  const userId = actor?.userId || actor?.openId || "";
   return {
     ...item,
     [timeField]: normalizeBizDateTime(item.bizDate, item[timeField]),
     canDelete: !stateEvent(record) && (isBusinessManager(actor) ||
-      Boolean(actor.canWrite && actor.openId && operatorOpenId === actor.openId)),
+      Boolean(actor?.canWrite && userId && owner === userId)),
   };
 }
 

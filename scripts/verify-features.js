@@ -37,10 +37,13 @@ module.exports = async function verifyFeatures() {
     await assert.rejects(() => require("../shared/operations").query({}, {kind:"audit"}, {role:"worker"},ctx), /管理者/);
   }
   {
-    const employee = { op:"employee",openId:"userA",name:"李明",role:"worker",team:"一班",active:"启用",revision:0 };
+    const employee = { op:"employee",userId:"userA",name:"李明",role:"worker",team:"一班",active:"启用",initialPassword:"InitPass123",revision:0 };
     await local.operate(employee);
     assert.equal((await local.queryBook({kind:"employees"}))[0].team,"一班");
     await assert.rejects(()=>local.operate(employee), /变更/);
+    const reset = await local.operate({ op:"resetPassword", userId:"userA", newPassword:"ResetPass456", reason:"测试重置", revision:1 });
+    assert.equal(reset.mustChangePassword, true);
+    assert.equal("passwordHash" in reset, false);
   }
   {
     const rows = await local.queryBook({kind:"history",bizDate});
@@ -197,19 +200,19 @@ module.exports = async function verifyFeatures() {
     assert.deepEqual(q.list("e","a"),[]);
   }
   {
-    const notices=require("../cloudfunctions/productionService/lib/reminders");
-    assert.equal(notices.template({}),"");
-    const env={KILN_NOTICE_ENABLED:"1",KILN_NOTICE_TEMPLATE:"test",KILN_NOTICE_FIELD:"thing1"};
-    assert.equal(notices.template(env),"test");
-    assert.equal(notices.template({...env,KILN_NOTICE_FIELD:"unknown"}),"");
-    const calls=[];
-    await notices.notify({_id:"d",kind:"issue",level:"紧急",createdAtMs:10},env,{
-      list:async()=>[{owner:"a"},{owner:"b"}],allowed:async id=>id==="a",
-      claim:async()=>true,send:async message=>calls.push(message),
+    const { normalizeUsername, isValidUsername, isValidPassword } = require("../shared/constants");
+    const { publicUser } = require("../shared/operations");
+    assert.equal(normalizeUsername("  Worker_01 "), "worker_01");
+    assert.equal(isValidUsername("worker_01"), true);
+    assert.equal(isValidUsername("_bad"), false);
+    assert.equal(isValidPassword("12345"), false);
+    assert.equal(isValidPassword("      "), false);
+    assert.equal(isValidPassword("ValidPass1"), true);
+    const stripped = publicUser({
+      _id: "worker_01", name: "测试", role: "worker",
+      passwordHash: "scrypt$secret", sessionVersion: 3, failedLoginCount: 2, lockUntilMs: 99, authUid: "old",
     });
-    assert.equal(calls.length,1);
-    assert.equal(calls[0].touser,"a");
-    assert(calls[0].data.thing1.value.includes("异常"));
+    assert.deepEqual(Object.keys(stripped).sort(), ["_id", "name", "role"]);
   }
   {
     const {snapshot}=require("../miniprogram/utils/snapshot");

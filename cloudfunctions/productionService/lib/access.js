@@ -1,6 +1,5 @@
-const { COLLECTIONS, ROLES, normalizeRole } = require("../shared/constants");
+const { ROLES, normalizeRole } = require("../shared/constants");
 const { BusinessError } = require("../shared/domainRules");
-const { db, readDoc } = require("./db");
 
 function activeGrantFor(role, rawRole, user, nowMs) {
   if (role !== ROLES.WORKER || !user) return null;
@@ -28,42 +27,43 @@ function grantSummary(grant) {
   };
 }
 
-async function getAccess(openId, authUid) {
-  if (!openId) throw new BusinessError("请通过微信小程序登录", "UNAUTHENTICATED");
-  const bootstrapAdmins = (process.env.KILN_ADMIN_OPENIDS || "").split(/[\s,]+/);
-  let user = null;
-  let rawRole = "";
-  if (authUid === undefined && bootstrapAdmins.includes(openId)) {
-    rawRole = ROLES.ADMIN;
-  } else {
-    try {
-      user = await readDoc(db, COLLECTIONS.USERS, openId);
-    } catch (error) {
-      const detail = String(error.errMsg || error.message || "");
-      if ((error.code || error.errCode) !== "DATABASE_COLLECTION_NOT_EXIST" &&
-          !/DATABASE_COLLECTION_NOT_EXIST|collection\s+(?:does\s+not|not)\s+exist/i.test(detail)) throw error;
-    }
-    if (authUid !== undefined && (!user || user.authUid !== authUid || user.active === false)) {
-      throw new BusinessError("账号尚未绑定当前微信或已停用，请联系管理员", "ACCESS_PENDING");
-    }
-    if (user && user.active !== false && normalizeRole(user.role)) rawRole = user.role;
-  }
+function buildActor(user, nowMs = Date.now(), wxOpenId = "") {
+  const userId = user?._id || "";
+  const rawRole = user && user.active !== false && normalizeRole(user.role) ? user.role : "";
   const role = normalizeRole(rawRole);
-  const activeGrant = activeGrantFor(role, rawRole, user, Date.now());
+  const activeGrant = activeGrantFor(role, rawRole, user, nowMs);
   const canManage = role === ROLES.ADMIN;
   const canManageBusiness = role === ROLES.MANAGER || canManage;
   return {
-    openId,
+    userId,
+    name: user?.name || userId,
     role,
+    mustChangePassword: Boolean(user?.mustChangePassword),
     canManage,
     canManageBusiness,
     canWrite: canManageBusiness || Boolean(activeGrant),
     writeGrant: grantSummary(activeGrant),
+    wxOpenId: wxOpenId || "",
+  };
+}
+
+function publicActor(actor) {
+  return {
+    userId: actor.userId,
+    name: actor.name || actor.userId,
+    role: actor.role,
+    mustChangePassword: Boolean(actor.mustChangePassword),
+    canManage: Boolean(actor.canManage),
+    canManageBusiness: Boolean(actor.canManageBusiness),
+    canWrite: Boolean(actor.canWrite),
+    writeGrant: actor.writeGrant || null,
   };
 }
 
 function requireAccess(actor, permission) {
-  if (!actor.role) throw new BusinessError("请在配置页查看 OpenID，联系系统管理员开通权限", "ACCESS_PENDING");
+  if (!actor || !actor.role) {
+    throw new BusinessError("账号未授权或已停用，请联系系统管理员", "ACCESS_PENDING");
+  }
   if (permission === "admin" && !actor.canManage) {
     throw new BusinessError("此操作仅限管理员", "FORBIDDEN");
   }
@@ -72,4 +72,10 @@ function requireAccess(actor, permission) {
   }
 }
 
-module.exports = { getAccess, requireAccess };
+module.exports = {
+  activeGrantFor,
+  grantSummary,
+  buildActor,
+  publicActor,
+  requireAccess,
+};

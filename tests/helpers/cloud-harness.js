@@ -9,8 +9,10 @@
  *   2. 提供可控时钟，避免测试依赖跑测试时的真实时间。
  */
 
+const { createHash } = require("node:crypto");
 const Module = require("node:module");
 const path = require("node:path");
+const { COLLECTIONS, SESSION_TTL_MS } = require("../../shared/constants");
 
 const SERVICE_DIR = path.join(__dirname, "..", "..", "cloudfunctions", "productionService");
 const SERVICE_ENTRY = path.join(SERVICE_DIR, "index.js");
@@ -255,25 +257,70 @@ function clearServiceModules() {
   }
 }
 
+function sessionDocId(rawToken) {
+  return createHash("sha256").update(`kiln-session:${rawToken}`).digest("hex");
+}
+
+function tokenForUser(userId) {
+  if (!userId) return "";
+  return `test_session_${Buffer.from(String(userId)).toString("base64url").padEnd(20, "0")}`;
+}
+
 /**
  * 启动一个可测试的 productionService 实例。
- * 每个测试文件应只启动一次，通过 setOpenId / setClock 切换场景。
+ * 每个测试文件应只启动一次，通过 setUser / setOpenId / setClock 切换场景。
  */
 function bootService(options = {}) {
   const db = createMemoryDb();
   const sdk = createFakeSdk(db);
-  sdk.setOpenId(options.openid || "u-admin");
+  let activeUserId = options.userId !== undefined
+    ? options.userId
+    : (options.openid !== undefined ? options.openid : "u-admin");
+  let wxOpenId = options.wxOpenId !== undefined
+    ? options.wxOpenId
+    : (options.openid !== undefined ? options.openid : "wx-test-device");
+  sdk.setOpenId(wxOpenId);
   installSdk(sdk);
   clearServiceModules();
 
   const service = require(SERVICE_ENTRY);
   let clockMs = Date.parse(options.now || DEFAULT_NOW);
 
+  function issueSession(userId) {
+    if (!userId) return "";
+    const rawToken = tokenForUser(userId);
+    const sid = sessionDocId(rawToken);
+    const userDoc = db.table(COLLECTIONS.USERS).get(userId);
+    db.table(COLLECTIONS.SESSIONS).set(sid, {
+      _id: sid,
+      userId,
+      userSessionVersion: userDoc?.sessionVersion || 0,
+      expiresAt: clockMs + SESSION_TTL_MS,
+      revoked: false,
+      createdAtMs: clockMs,
+      lastSeenAtMs: clockMs,
+      wxOpenId,
+    });
+    return rawToken;
+  }
+
   return {
     db,
     service,
-    setOpenId(openid) {
-      sdk.setOpenId(openid);
+    setUser(userId) {
+      activeUserId = userId;
+    },
+    setOpenId(userId) {
+      activeUserId = userId;
+      wxOpenId = userId;
+      sdk.setOpenId(userId);
+    },
+    setWxOpenId(nextWxOpenId) {
+      wxOpenId = nextWxOpenId;
+      sdk.setOpenId(nextWxOpenId);
+    },
+    tokenFor(userId = activeUserId) {
+      return issueSession(userId);
     },
     setClock(isoOrMs) {
       clockMs = typeof isoOrMs === "number" ? isoOrMs : Date.parse(isoOrMs);
@@ -281,12 +328,31 @@ function bootService(options = {}) {
     now() {
       return clockMs;
     },
-    /** 调用云函数入口，调用期间冻结 Date.now，保证时间相关断言稳定。 */
+    /** 调用云函数入口，自动为当前测试账号签发有效会话令牌并冻结 Date.now。 */
     async call(action, payload = {}) {
       const realNow = Date.now;
       Date.now = () => clockMs;
       try {
-        return await service.main({ action, payload });
+        const accessToken = issueSession(activeUserId);
+        return await service.main({
+          action,
+          payload,
+          ...(accessToken ? { accessToken } : {}),
+        });
+      } finally {
+        Date.now = realNow;
+      }
+    },
+    async callAs(userId, action, payload = {}) {
+      const realNow = Date.now;
+      Date.now = () => clockMs;
+      try {
+        const accessToken = issueSession(userId);
+        return await service.main({
+          action,
+          payload,
+          ...(accessToken ? { accessToken } : {}),
+        });
       } finally {
         Date.now = realNow;
       }

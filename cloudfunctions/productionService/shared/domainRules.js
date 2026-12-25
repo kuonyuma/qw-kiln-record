@@ -141,7 +141,7 @@ function buildSwitchPlan(furnace, payload = {}, ctx = {}) {
   }
   const nowStr = ctx.nowStr || eventTime;
   const nowMs = ctx.nowMs || Date.now();
-  const operatorOpenId = ctx.operatorOpenId || "";
+  const operatorId = ctx.operatorId || ctx.operatorOpenId || "";
   const detail = readText(payload.detail, "", 200);
   const isRunning = furnace.status === "running" || Boolean(furnace.currentRunId);
   const hasActiveRun = furnace.status === "running" && Boolean(furnace.currentRunId);
@@ -182,7 +182,7 @@ function buildSwitchPlan(furnace, payload = {}, ctx = {}) {
         eventType: "停炉",
         eventTime,
         detail: detail || (oldProduct ? `结束 ${oldProduct} 生产并停炉` : "停炉"),
-        operatorOpenId,
+        operatorId,
         createdAt: nowStr,
         createdAtMs: nowMs,
       }),
@@ -236,7 +236,7 @@ function buildSwitchPlan(furnace, payload = {}, ctx = {}) {
       detail:
         detail ||
         (isSwitch ? `${oldProduct || "空炉"} -> ${targetProduct}` : `开产 ${targetProduct}`),
-      operatorOpenId,
+      operatorId,
       createdAt: nowStr,
       createdAtMs: nowMs,
     }),
@@ -296,7 +296,7 @@ function prepareOutputCreation(furnace, payload = {}, ctx = {}) {
       weightKg,
       note,
       recordedAt,
-      operatorOpenId: ctx.operatorOpenId || "",
+      operatorId: ctx.operatorId || ctx.operatorOpenId || "",
       createdAt: ctx.nowStr || recordedAt,
       createdAtMs: ctx.nowMs || Date.now(),
     }),
@@ -348,7 +348,7 @@ function prepareTempCreation(furnace, payload = {}, ctx = {}) {
     extraParam: readExtraParam(payload.extraParam),
     statusTag,
     note: readText(payload.note, "", 200),
-    operatorOpenId: ctx.operatorOpenId || "",
+    operatorId: ctx.operatorId || ctx.operatorOpenId || "",
     createdAt: ctx.nowStr || measuredAt,
     createdAtMs: ctx.nowMs || Date.now(),
   };
@@ -384,7 +384,7 @@ function prepareEventCreation(furnace, payload = {}, ctx = {}) {
     eventType,
     eventTime,
     detail: readText(payload.detail, "", 200),
-    operatorOpenId: ctx.operatorOpenId || "",
+    operatorId: ctx.operatorId || ctx.operatorOpenId || "",
     createdAt: ctx.nowStr || eventTime,
     createdAtMs: ctx.nowMs || Date.now(),
   };
@@ -413,7 +413,7 @@ function prepareEnergyUpsert(payload = {}, ctx = {}) {
       meterStart: parseOptionalNumber(payload.meterStart, 2),
       meterEnd: parseOptionalNumber(payload.meterEnd, 2),
       note: readText(payload.note, "", 200),
-      operatorOpenId: ctx.operatorOpenId || "",
+      operatorId: ctx.operatorId || ctx.operatorOpenId || "",
       updatedAt: ctx.nowStr || "",
       updatedAtMs: ctx.nowMs,
     },
