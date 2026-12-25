@@ -444,7 +444,7 @@ describe("云端基础资料中的窑炉移除与写入拦截", () => {
 
   test("存在历史重复窑炉文档时，manageMasterData 按 uniqueBy(code) 一致选中规范文档", async () => {
     const svc = await bootSeededService();
-    const f2 = (await svc.db.collection("furnaces").doc("F2").get()).data;
+    const { _id: _ignoreId, ...f2 } = (await svc.db.collection("furnaces").doc("F2").get()).data;
     // 插入一条排序靠后的历史重复文档（隐藏态、旧名称），getFurnaces 会按 uniqueBy(code) 忽略它
     await svc.db.collection("furnaces").doc("z_dup_F2").set({
       data: { ...f2, name: "旧2号炉", active: false, status: "stopped", currentRunId: "" },
