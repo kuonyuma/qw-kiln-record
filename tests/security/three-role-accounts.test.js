@@ -612,4 +612,48 @@ describe("授权失效后的离线队列", () => {
       global.wx = prevWx;
     }
   });
+
+  test("重放中途会话失效（UNAUTHENTICATED）直接中止而不标记业务冲突，重新登录后可正常补传", async () => {
+    const prevWx = global.wx;
+    const storage = new Map();
+    global.wx = {
+      getStorageSync: (key) => (storage.has(key) ? structuredClone(storage.get(key)) : ""),
+      setStorageSync: (key, value) => { storage.set(key, structuredClone(value)); },
+    };
+    try {
+      const outbox = require("../../miniprogram/core/outbox");
+      outbox.save("env-test", "addTempRecord", {
+        offlineOwner: "u-worker", clientRequestId: "req-unauth-1", furnaceCode: "F1", actualTemp: 1050,
+      });
+
+      let shouldFailAuth = true;
+      let succeeded = 0;
+      const adapter = {
+        async getAccess() { return { userId: "u-worker", canWrite: true }; },
+        async addTempRecord() {
+          if (shouldFailAuth) {
+            const err = new Error("登录已失效，请重新登录");
+            err.code = "UNAUTHENTICATED";
+            throw err;
+          }
+          succeeded++;
+        },
+      };
+
+      await assert.rejects(
+        () => outbox.flush("env-test", "u-worker", adapter),
+        (err) => err.code === "UNAUTHENTICATED"
+      );
+      const pending = outbox.list("env-test", "u-worker");
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].conflict, "", "认证失效不应把待同步记录锁定为业务冲突");
+
+      shouldFailAuth = false;
+      await outbox.flush("env-test", "u-worker", adapter);
+      assert.equal(succeeded, 1);
+      assert.equal(outbox.list("env-test", "u-worker").length, 0);
+    } finally {
+      global.wx = prevWx;
+    }
+  });
 });

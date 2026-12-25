@@ -66,9 +66,15 @@ function createDatabaseStub() {
           return { data: structuredClone(table(name).get(id) || null) };
         },
         async set({ data }) {
+          if (data && Object.prototype.hasOwnProperty.call(data, "_id")) {
+            throw new Error(`CloudBase 不允许在 set data 中包含 _id: ${name}/${id}`);
+          }
           table(name).set(id, { ...structuredClone(data), _id: id });
         },
         async update({ data }) {
+          if (data && Object.prototype.hasOwnProperty.call(data, "_id")) {
+            throw new Error(`CloudBase 不允许在 update data 中包含 _id: ${name}/${id}`);
+          }
           const current = table(name).get(id);
           assert.ok(current, "更新目标文档应存在");
           table(name).set(id, { ...structuredClone(current), ...structuredClone(data), _id: id });
@@ -117,8 +123,16 @@ function createDatabaseStub() {
           return {
             doc: (id) => ({
               get: async () => ({ data: structuredClone(read(id) || null) }),
-              set: async ({ data }) => write(id, data),
+              set: async ({ data }) => {
+                if (data && Object.prototype.hasOwnProperty.call(data, "_id")) {
+                  throw new Error(`CloudBase 不允许在事务 set data 中包含 _id: ${name}/${id}`);
+                }
+                write(id, data);
+              },
               update: async ({ data }) => {
+                if (data && Object.prototype.hasOwnProperty.call(data, "_id")) {
+                  throw new Error(`CloudBase 不允许在事务 update data 中包含 _id: ${name}/${id}`);
+                }
                 assert.ok(read(id), "事务更新目标应存在");
                 write(id, { ...read(id), ...data });
               },

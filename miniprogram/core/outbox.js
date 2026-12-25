@@ -30,7 +30,7 @@ async function replay(env,user,adapter) {
     const id=row.body.clientRequestId;
     try { await adapter[row.action](row.body); }
     catch(e) {
-      if (!e.code || ["NETWORK","SERVICE_ERROR","FORBIDDEN","ACCESS_PENDING"].includes(e.code)) throw e;
+      if (!e.code || ["NETWORK","SERVICE_ERROR","FORBIDDEN","ACCESS_PENDING","UNAUTHENTICATED"].includes(e.code)) throw e;
       wx.setStorageSync(key(env,user),list(env,user).map(r=>r.body.clientRequestId===id ? {...r,conflict:e.message} : r));
       break;
     }
