@@ -122,7 +122,7 @@ describe("批次追溯与区间分析一致性", () => {
   test("analysis 对重复窑炉去重、排除无数据的已移除窑炉、容错缺失 eventTime 及 price=null", async () => {
     const svc = await bootSeeded();
     // 1. 注入历史重复 F1 文档
-    const f1 = (await svc.db.collection("furnaces").doc("F1").get()).data;
+    const { _id: _ignoreId, ...f1 } = (await svc.db.collection("furnaces").doc("F1").get()).data;
     await svc.db.collection("furnaces").doc("z_dup_F1").set({ data: { ...f1, name: "旧1号炉" } });
     // 2. 移除无数据的停炉 F5
     assert.equal((await svc.call("manageMasterData", { entity: "furnace", op: "remove", id: "F5" })).success, true);

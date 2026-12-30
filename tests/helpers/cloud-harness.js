@@ -135,10 +135,16 @@ function createMemoryDb() {
             return { data: clone(table(name).get(id)) || null };
           },
           async set({ data }) {
+            if (data && Object.prototype.hasOwnProperty.call(data, "_id")) {
+              throw new Error(`测试库拒绝在 set data 中包含 _id: ${name}/${id}`);
+            }
             table(name).set(id, { _id: id, ...data });
             return {};
           },
           async update({ data }) {
+            if (data && Object.prototype.hasOwnProperty.call(data, "_id")) {
+              throw new Error(`测试库拒绝在 update data 中包含 _id: ${name}/${id}`);
+            }
             const current = table(name).get(id);
             if (!current) throw new Error(`测试库文档不存在: ${name}/${id}`);
             table(name).set(id, { ...current, ...data });

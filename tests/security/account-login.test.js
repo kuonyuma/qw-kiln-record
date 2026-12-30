@@ -316,6 +316,10 @@ describe("跨微信设备漫游、审计脱敏与会话即时吊销", () => {
       assert.match(selfReset.errMsg, /本人/);
 
       const w01BeforeReset = (await svc.db.collection(COLLECTIONS.USERS).doc("w01").get()).data;
+      const guardBeforeReset = (await svc.db.collection(COLLECTIONS.SETTINGS).doc("account_guard").get()).data;
+      assert.equal(guardBeforeReset.bootstrapped, true);
+      assert.equal(guardBeforeReset.revision, 2);
+
       const resetRes = await invokeRaw(svc, {
         action: "operate",
         accessToken: freshAdminToken,
@@ -330,6 +334,9 @@ describe("跨微信设备漫游、审计脱敏与会话即时吊销", () => {
       assert.equal(resetRes.success, true, resetRes.errMsg);
       assert.equal(resetRes.data.mustChangePassword, true);
       assert.equal("passwordHash" in resetRes.data, false);
+      const guardAfterReset = (await svc.db.collection(COLLECTIONS.SETTINGS).doc("account_guard").get()).data;
+      assert.equal(guardAfterReset.bootstrapped, true);
+      assert.equal(guardAfterReset.revision, 3);
 
       assert.equal((await invokeRaw(svc, {
         action: "getAccess",

@@ -51,7 +51,7 @@ async function accountOperate(payload, actor) {
         const store = createStore(tx, users);
         const result = await execute(store, payload, actor, ctx);
         await tx.collection(C.SETTINGS).doc("account_guard").set({
-          data: { ...current, revision: revision + 1 },
+          data: { revision: revision + 1, bootstrapped: Boolean(current?.bootstrapped) },
         });
         return result;
       });
